@@ -172,6 +172,14 @@
         <div id="coverage-panel" class="coverage-panel" hidden><h4>覆盖范围提醒</h4><ul id="coverage-warnings"></ul><p>未覆盖、不可用或失败的检查，不能视为安全通过。</p></div>
       </section>
 
+      <section id="compare-panel" class="panel compare-panel" aria-labelledby="compare-title">
+        <div class="panel-heading"><h3 id="compare-title">审计对比</h3><span class="section-kicker">AUDIT DIFF</span></div>
+        <div class="compare-controls"><label for="compare-base">基准审计</label><select id="compare-base"></select><label for="compare-current">当前审计</label><select id="compare-current"></select><button id="compare-run" class="button secondary" type="button" disabled>对比</button></div>
+        <div id="compare-alert" class="inline-alert" role="alert" hidden></div>
+        <div id="compare-summary" class="compare-summary" hidden><button type="button" data-compare-group="added">新增 <span class="count-badge">0</span></button><button type="button" data-compare-group="removed">已解决 <span class="count-badge">0</span></button><button type="button" data-compare-group="unchanged">持续 <span class="count-badge">0</span></button></div>
+        <ul id="compare-list" class="compare-list" hidden></ul>
+      </section>
+
       <section id="chat-transcript" class="panel chat-transcript" aria-labelledby="conversation-title" hidden>
         <div class="panel-heading"><h3 id="conversation-title">本地助手</h3><button id="clear-chat" class="text-button" type="button">清空对话</button></div>
         <p class="panel-description">解释不等于证据。可点击定位只来自下方结构化审查报告。</p>

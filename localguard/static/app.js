@@ -21,6 +21,7 @@
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
+    compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
     preview: null, previewEpoch: 0, previewBusy: false, fileHashes: new Map(), changedFiles: new Set(),
@@ -476,6 +477,26 @@
       return option;
     }));
     $('resume-row').hidden = rows.length === 0;
+    state.compareAudits = rows;
+    const base = $('compare-base');
+    const current = $('compare-current');
+    if (!base || !current) return;
+    const options = rows.map((item) => {
+      const option = document.createElement('option');
+      option.value = text(item.audit_id);
+      const target = text(item.target, '').split(/[\\/]/).pop() || '目标';
+      option.textContent = `${text(item.status, '任务')} · ${target} · ${text(item.audit_id).slice(0, 8)}`;
+      return option;
+    });
+    base.replaceChildren(...options.map((option) => option.cloneNode(true)));
+    current.replaceChildren(...options.map((option) => option.cloneNode(true)));
+    if (rows.length >= 2) {
+      base.value = text(rows[1].audit_id);
+      current.value = text(rows[0].audit_id);
+    } else if (rows.length === 1) {
+      current.value = text(rows[0].audit_id);
+    }
+    $('compare-run').disabled = rows.length < 2 || !state.ready;
   }
 
   async function loadRecentAudits({ autoResume = true } = {}) {
@@ -495,6 +516,47 @@
     } catch (error) {
       // Non-fatal: reconnecting to history is best-effort.
       $('resume-row').hidden = true;
+    }
+  }
+
+  function renderComparison() {
+    const result = state.comparison;
+    const summary = $('compare-summary');
+    const list = $('compare-list');
+    if (!result || !summary || !list) return;
+    summary.hidden = false;
+    summary.querySelectorAll('[data-compare-group]').forEach((button) => {
+      const group = button.dataset.compareGroup;
+      const badge = button.querySelector('.count-badge');
+      if (badge) badge.textContent = String(Number(result[group]?.count || 0));
+      button.setAttribute('aria-pressed', String(group === state.compareGroup));
+    });
+    const items = compareItems(result, state.compareGroup);
+    list.replaceChildren(...items.map((item) => node('li', 'mono', compareFindingLine(item))));
+    if (!items.length) list.append(node('li', 'muted', '当前分组为空。'));
+    list.hidden = false;
+  }
+
+  async function runAuditComparison() {
+    if (!state.ready || state.comparing) return;
+    const base = text($('compare-base')?.value);
+    const current = text($('compare-current')?.value);
+    if (!base || !current) { alertIn('compare-alert', '请选择基准审计和当前审计。'); return; }
+    if (base === current) { alertIn('compare-alert', '基准审计与当前审计不能相同。'); return; }
+    state.comparing = true;
+    $('compare-run').disabled = true;
+    alertIn('compare-alert', '');
+    try {
+      const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);
+      state.comparison = result;
+      state.compareGroup = 'added';
+      renderComparison();
+      announce(`审计对比完成：${compareSummaryText(result)}。`);
+    } catch (error) {
+      alertIn('compare-alert', readable(error));
+    } finally {
+      state.comparing = false;
+      $('compare-run').disabled = state.compareAudits.length < 2;
     }
   }
 
@@ -660,6 +722,19 @@
     const id = String(issue?.id || '');
     if (state.reviewMeta.has(id)) return state.reviewMeta.get(id);
     return { reviewed_at: text(issue?.reviewed_at, ''), reviewer: text(issue?.reviewer, '') };
+  }
+  function compareSummaryText(result) {
+    return `新增 ${Number(result?.added?.count || 0)} · 已解决 ${Number(result?.removed?.count || 0)} · 持续 ${Number(result?.unchanged?.count || 0)}`;
+  }
+  function compareFindingLine(item) {
+    const location = item?.path ? `${text(item.path)}:${text(item.line, '?')}` : '无定位';
+    return [text(item?.issue_id, '未知 ID'), text(item?.rule_id, '无规则'),
+      text(item?.scanner, '无扫描器'), location, text(item?.severity, '未知严重度'),
+      text(item?.review_status, '待复核')].join(' · ');
+  }
+  function compareItems(result, group) {
+    const values = result?.[group]?.issues;
+    return Array.isArray(values) ? values : [];
   }
 
   function moduleItems() {
@@ -1617,6 +1692,13 @@
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
+  $('compare-run').addEventListener('click', runAuditComparison);
+  $('compare-summary').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-compare-group]');
+    if (!button || !state.comparison) return;
+    state.compareGroup = button.dataset.compareGroup;
+    renderComparison();
+  });
   $('select-all-issues').addEventListener('change', (event) => {
     if (!state.visibleIssueIds?.length) return;
     state.visibleIssueIds.forEach((id) => {

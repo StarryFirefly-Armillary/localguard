@@ -30,6 +30,34 @@ from .schemas import TOOLS
 logger = logging.getLogger(__name__)
 
 
+def comparison_finding(issue: dict) -> dict:
+    identity = finding_log_fields(issue, {})
+    return {
+        'issue_id': identity.get('issue_id'),
+        'rule_id': identity.get('rule_id'),
+        'scanner': identity.get('scanner'),
+        'path': identity.get('path'),
+        'line': identity.get('line'),
+        'severity': issue.get('severity'),
+        'review_status': issue.get('review') or 'unreviewed',
+    }
+
+
+def compare_findings(base: dict, current: dict) -> dict:
+    base_issues = [issue for issue in base.get('issues', []) if isinstance(issue, dict)]
+    current_issues = [issue for issue in current.get('issues', []) if isinstance(issue, dict)]
+    base_ids = {issue.get('id') for issue in base_issues}
+    current_ids = {issue.get('id') for issue in current_issues}
+    added = [comparison_finding(issue) for issue in current_issues if issue.get('id') not in base_ids]
+    removed = [comparison_finding(issue) for issue in base_issues if issue.get('id') not in current_ids]
+    unchanged = [comparison_finding(issue) for issue in current_issues if issue.get('id') in base_ids]
+    return {
+        'added': {'count': len(added), 'issues': added},
+        'removed': {'count': len(removed), 'issues': removed},
+        'unchanged': {'count': len(unchanged), 'issues': unchanged},
+    }
+
+
 def review_note_from(data: dict) -> str:
     if 'review_note' not in data:
         return ''
@@ -228,6 +256,28 @@ def create_app(config: Config | None = None):
         # Advisory quality metrics from past human reviews. No findings are
         # suppressed by these numbers; they only inform the user.
         return registry.store.triage_accuracy()
+
+    @app.get('/api/audits/compare')
+    async def compare_audits(request: Request, base: str = '', current: str = ''):
+        base = str(base or '').strip()
+        current = str(current or '').strip()
+        if not base or not current:
+            raise ValueError('base and current audit ids are required')
+        if base == current:
+            raise ValueError('base and current audit ids must differ')
+        sid = session(request)
+        base_result = registry.store.get(base, sid)
+        current_result = registry.store.get(current, sid)
+        base_target = str(base_result.get('target') or base_result.get('root') or '')
+        current_target = str(current_result.get('target') or current_result.get('root') or '')
+        if base_target != current_target:
+            raise ValueError('Cannot compare audits from different targets')
+        return {
+            'base_audit_id': base,
+            'current_audit_id': current,
+            'target': base_target,
+            **compare_findings(base_result, current_result),
+        }
 
     @app.get('/api/audits/{audit_id}/logs')
     async def audit_logs(audit_id: str, request: Request, since: int = 0, limit: int = 100):

@@ -792,3 +792,90 @@ def test_ui_review_metadata_helper():
     assert result['saved'] == {'reviewed_at': '2026-11-29T12:00:00Z', 'reviewer': 'session-abc'}
     assert result['legacyAt'] == '未知'
     assert result['legacyBy'] == '未知'
+
+
+def compare_issue(issue_id):
+    issue = batch_review_issue(issue_id)
+    issue['explanation'] = 'SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT token=SECRET_TOKEN_DO_NOT_EXPORT'
+    issue['evidence'][0]['raw_ref'] = 'RAW_SCANNER_PAYLOAD_SECRET'
+    return issue
+
+
+def test_compare_audits_reports_three_paths_without_source(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target,
+                      [compare_issue('a' * 32), compare_issue('b' * 32)])
+    current = seed_audit(registry, sid, target,
+                         [compare_issue('b' * 32), compare_issue('c' * 32)])
+    registry.store.review(current, sid, 'b' * 32, 'confirmed')
+
+    response = client.get('/api/audits/compare', params={'base': base, 'current': current})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['base_audit_id'] == base
+    assert body['current_audit_id'] == current
+    assert body['target'] == target
+    assert [body[group]['count'] for group in ('added', 'removed', 'unchanged')] == [1, 1, 1]
+    assert [item['issue_id'] for item in body['added']['issues']] == ['c' * 32]
+    assert [item['issue_id'] for item in body['removed']['issues']] == ['a' * 32]
+    assert [item['issue_id'] for item in body['unchanged']['issues']] == ['b' * 32]
+    unchanged = body['unchanged']['issues'][0]
+    assert unchanged['rule_id'] == 'lg.fixture'
+    assert unchanged['scanner'] == 'semgrep'
+    assert unchanged['path'] == 'C:/src/fixture.py'
+    assert unchanged['line'] == 1
+    assert unchanged['severity'] == 'high'
+    assert unchanged['review_status'] == 'confirmed'
+    for forbidden in ('SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT', 'SECRET_TOKEN_DO_NOT_EXPORT',
+                      'RAW_SCANNER_PAYLOAD_SECRET'):
+        assert forbidden not in response.text
+    for item in body['added']['issues'] + body['removed']['issues'] + body['unchanged']['issues']:
+        assert set(item) == {'issue_id', 'rule_id', 'scanner', 'path', 'line',
+                             'severity', 'review_status'}
+
+
+def test_compare_audits_rejects_bad_inputs(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target, [compare_issue('a' * 32)])
+    other_target = seed_audit(registry, sid, str(Path(target) / 'other'),
+                              [compare_issue('a' * 32)])
+    foreign = seed_audit(registry, 'other-session', target, [compare_issue('a' * 32)])
+    endpoint = '/api/audits/compare'
+
+    missing_id = client.get(endpoint, params={'base': base, 'current': 'f' * 32})
+    assert missing_id.status_code == 400
+    assert 'Unknown audit_id for this session' in missing_id.json()['error']
+
+    foreign_response = client.get(endpoint, params={'base': base, 'current': foreign})
+    assert foreign_response.status_code == 400
+    assert 'Unknown audit_id for this session' in foreign_response.json()['error']
+
+    duplicate = client.get(endpoint, params={'base': base, 'current': base})
+    assert duplicate.status_code == 400
+    assert 'must differ' in duplicate.json()['error']
+
+    different_target = client.get(endpoint, params={'base': base, 'current': other_target})
+    assert different_target.status_code == 400
+    assert 'different targets' in different_target.json()['error']
+
+
+def test_ui_compare_helpers():
+    result = run_ui('''
+      const data = {
+        added: {count: 1, issues: [{issue_id: 'a', rule_id: 'lg.rule', scanner: 'semgrep',
+          path: 'src/a.py', line: 7, severity: 'high', review_status: 'unreviewed'}]},
+        removed: {count: 0, issues: []}, unchanged: {count: 1, issues: [{issue_id: 'b'}]}
+      };
+      return {
+        summary: compareSummaryText(data),
+        line: compareFindingLine(data.added.issues[0]),
+        added: compareItems(data, 'added').length,
+        removed: compareItems(data, 'removed').length
+      };
+    ''')
+    assert result['summary'] == '新增 1 · 已解决 0 · 持续 1'
+    assert result['line'] == 'a · lg.rule · semgrep · src/a.py:7 · high · unreviewed'
+    assert result['added'] == 1
+    assert result['removed'] == 0
