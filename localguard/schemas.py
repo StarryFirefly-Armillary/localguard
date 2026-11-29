@@ -86,6 +86,32 @@ def tool(description, inputs, outputs, exposed=True):
     return {'description': description, 'inputSchema': inputs, 'outputSchema': outputs, 'exposed': exposed}
 
 
+DIAGNOSTICS = obj({
+    'kind': string(enum=['localguard_doctor']),
+    'offline': BOOL,
+    'allowed_roots': array(obj({}, extra=True)),
+    'data_dir': obj({}, extra=True),
+    'database': obj({
+        'path': string(),
+        'readonly': obj({}, extra=True),
+        'integrity_check': obj({
+            'exists': BOOL, 'result': string(), 'error': string(),
+            'scope': string(enum=['base_file_only']),
+            'ignores_uncheckpointed_wal': BOOL,
+            'wal_note': string(),
+        }, ['exists', 'result', 'scope', 'ignores_uncheckpointed_wal'], extra=True),
+    }, ['path', 'readonly', 'integrity_check'], extra=True),
+    'wal': obj({}, extra=True),
+    'shm': obj({}, extra=True),
+    'scanners': obj({}, extra=True),
+    'model': obj({}, extra=True),
+    'grammars': obj({}, extra=True),
+    'write_probe': {'type': 'null'},
+    'write_status': string(enum=['unknown']),
+    'writable_hint': string(),
+}, ['kind', 'data_dir', 'database', 'scanners', 'model', 'write_status', 'writable_hint'], extra=True)
+
+
 TOOLS = {
     'view_file': tool(
         'Read an allowed local UTF-8 source slice with real 1-indexed lines and shared tree-sitter tokens. Use an absolute path, e.g. C:/work/app.py, start_line=40, end_line=55. Returns lines, AST tokens, file hash and actual range; updates this session\'s latest evidence read. Maximum 400 lines and configured file size. No execution; out-of-root or binary files are rejected.',
@@ -133,6 +159,9 @@ TOOLS = {
                                   'progress': integer(), 'issue_count': integer(), 'created': integer(0, 2000000000)},
                                  ['audit_id', 'status', 'target', 'progress', 'issue_count']), 50)},
             ['audits'])),
+    'doctor': tool(
+        'Read-only environment diagnostics for AI clients. Returns allowed roots, data_dir and database/WAL/SHM status, scanner availability, model tier/file state (started=false), and write_status=unknown with a system temporary working-directory hint. Database integrity_check has scope=base_file_only and ignores_uncheckpointed_wal=true; a non-empty WAL adds wal_note. This tool never runs a write probe, starts a model, modifies configuration, or writes to the database. To verify write access, use the explicit CLI `doctor --probe-write` or the UI "测试写入权限" button.',
+        obj({}, []), deepcopy(DIAGNOSTICS)),
     'clone_repository': tool(
         'Explicitly fetch an allowlisted HTTPS Git repository into a private local directory for auditing. Example url=https://github.com/org/repo. This is the ONLY network action; the audit itself stays offline. The bundled UI requires explicit user confirmation in a dialog; MCP tool calls are non-interactive and rely on the host allowlist, no embedded credentials/query/port/path traversal, --depth 2, no submodules, no hooks, no external diff/conv drivers, and isolation under the private state directory. Accepts only HTTPS and a configured git_hosts hostname. Returns a local absolute path to pass to audit_repository; the path is added to this worker allowlist. Cloning is disabled when no Git binary is configured.',
         obj({'url':string(minLength=1,maxLength=1000,pattern=r'^https://[a-zA-Z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?$')},['url']),

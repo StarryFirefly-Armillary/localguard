@@ -67,7 +67,10 @@ def test_doctor_json_is_readonly_and_reports_environment(tmp_path):
     assert report['kind'] == 'localguard_doctor'
     assert report['data_dir']['configured_path'] == str(missing_data.resolve())
     assert report['data_dir']['readonly']['exists'] is False
-    assert report['database']['integrity_check'] == {'exists': False, 'result': 'N/A'}
+    assert report['database']['integrity_check'] == {
+        'exists': False, 'result': 'N/A',
+        'scope': 'base_file_only', 'ignores_uncheckpointed_wal': True,
+    }
     assert set(report['scanners']) == {'semgrep', 'gitleaks', 'gosec', 'cppcheck', 'pip-audit', 'grype'}
     assert report['model']['tier'] == 'rules'
     assert report['model']['status'] == 'not_required'
@@ -171,6 +174,26 @@ def test_audit_unwritable_data_dir_fails_with_temp_workspace_hint(tmp_path):
     assert 'data_dir is not writable' in result.stderr
     assert 'system temporary working directory' in result.stderr
     assert 'audit --data-dir' in result.stderr
+
+
+def test_integrity_check_discloses_base_file_scope_and_nonempty_wal(tmp_path):
+    data = tmp_path / 'state'
+    data.mkdir()
+    Store(data)
+    database = data / 'state.sqlite3'
+    wal = Path(str(database) + '-wal')
+    wal.unlink(missing_ok=True)
+
+    without_wal = diagnostics._integrity_check(database)
+    assert without_wal['scope'] == 'base_file_only'
+    assert without_wal['ignores_uncheckpointed_wal'] is True
+    assert 'wal_note' not in without_wal
+
+    wal.write_bytes(b'uncheckpointed payload')
+    with_wal = diagnostics._integrity_check(database)
+    assert with_wal['scope'] == 'base_file_only'
+    assert with_wal['ignores_uncheckpointed_wal'] is True
+    assert 'does not cover uncheckpointed WAL' in with_wal['wal_note']
 
 
 def test_ensure_writable_data_dir_rejects_unwritable_database(tmp_path):

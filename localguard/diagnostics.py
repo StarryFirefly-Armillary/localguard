@@ -127,9 +127,16 @@ def _file_report(path: Path) -> dict:
 
 
 def _integrity_check(path: Path) -> dict:
+    scope = {'scope': 'base_file_only', 'ignores_uncheckpointed_wal': True}
     if not path.is_file():
-        return {'exists': False, 'result': 'N/A'}
-    uri = 'file:' + quote(path.resolve().as_posix()) + '?mode=ro'
+        return {'exists': False, 'result': 'N/A', **scope}
+    # immutable avoids creating/refreshing WAL sidecar files for a read-only
+    # check; it intentionally ignores uncheckpointed WAL contents.
+    uri = 'file:' + quote(path.resolve().as_posix()) + '?mode=ro&immutable=1'
+    wal = Path(str(path) + '-wal')
+    wal_note = {}
+    if wal.is_file() and wal.stat().st_size > 0:
+        wal_note = {'wal_note': 'WAL file is non-empty; integrity_check does not cover uncheckpointed WAL contents.'}
     try:
         connection = sqlite3.connect(uri, uri=True, timeout=5)
         try:
@@ -137,9 +144,10 @@ def _integrity_check(path: Path) -> dict:
         finally:
             connection.close()
     except sqlite3.Error as exc:
-        return {'exists': True, 'result': 'error', 'error': str(exc)[:300]}
+        return {'exists': True, 'result': 'error', 'error': str(exc)[:300], **scope, **wal_note}
     values = [str(row[0]) for row in rows]
-    return {'exists': True, 'result': 'ok' if values == ['ok'] else ' | '.join(values)[:600]}
+    return {'exists': True, 'result': 'ok' if values == ['ok'] else ' | '.join(values)[:600],
+            **scope, **wal_note}
 
 
 def _binary_report(config: Config) -> dict:

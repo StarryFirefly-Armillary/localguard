@@ -64,6 +64,9 @@
     const entries = Object.entries(scanners);
     const available = entries.filter(([, item]) => item && item.exists && item.executable).map(([name]) => name);
     const unavailable = entries.filter(([, item]) => !item || !item.exists || !item.executable).map(([name]) => name);
+    const integrity = db.integrity_check || {};
+    const integrityScope = integrity.scope === 'base_file_only' ? '（仅基础文件）' : '';
+    const walNote = integrity.wal_note ? ` · ${integrity.wal_note}` : '';
     const writeStatus = ['unknown', 'verified_writable', 'verified_unwritable'].includes(report?.write_status)
       ? report.write_status : 'unknown';
     let hint = '';
@@ -76,7 +79,7 @@
     }
     return {
       dataDir: text(report?.data_dir?.configured_path, '未知'),
-      database: `${text(db.path, '未知')} · ${db.readonly?.exists ? '存在' : '不存在'} · integrity=${text(db.integrity_check?.result, 'N/A')}`,
+      database: `${text(db.path, '未知')} · ${db.readonly?.exists ? '存在' : '不存在'} · integrity=${text(integrity.result, 'N/A')}${integrityScope}${walNote}`,
       model: `${text(model.tier, '未知')} · ${text(model.status, '未知')} · started=false`,
       scanners: `可用 ${available.join('、') || '无'}；不可用 ${unavailable.join('、') || '无'}`,
       writeStatus,

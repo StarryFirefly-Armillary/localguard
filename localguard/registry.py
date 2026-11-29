@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import jsonschema
 
+from . import diagnostics
 from .config import Config
 from .engine import AuditEngine
 from .lines import source_lines
@@ -94,6 +95,17 @@ class ToolRegistry:
             if not definition or not definition['exposed']:
                 raise ValueError('Unknown or internal-only tool')
             jsonschema.Draft202012Validator(definition['inputSchema']).validate(args)
+            if name == 'doctor':
+                # Strictly read-only: no write probe, model start, config change,
+                # or store.log() call. Keep MCP stdout protocol-only by returning
+                # a normal structured tool result.
+                data = diagnostics.collect(self.config)
+                data['write_status'] = 'unknown'
+                data['writable_hint'] = diagnostics.writable_error(self.config.data_dir)
+                data = self.bounded(data)
+                jsonschema.Draft202012Validator(definition['outputSchema']).validate(data)
+                result = {'isError': False, 'data': data}
+                return result
             data = await self.execute(name,args,session)
             data = self.bounded(data)
             if name=='view_file':
@@ -131,12 +143,13 @@ class ToolRegistry:
             result = {'isError':True,'data':{},'error':message[:1500] or type(exc).__name__}
             return result
         finally:
-            self.store.log(event='tool_call',client_name=str(client_name)[:100],session=session,tool_name=name,
-                           target=args.get('target',args.get('path',args.get('repo',args.get('image_path','')))),
-                           audit_id=args.get('audit_id',result.get('data',{}).get('audit_id','') if result else ''),
-                           duration_ms=round((time.monotonic()-started)*1000),validation=outcome,
-                           arguments=args,summary={'isError':result['isError'],'error':result.get('error'),
-                           'keys':list(result.get('data',{})),'issues':len(result.get('data',{}).get('issues',[]))} if result else {})
+            if name != 'doctor':
+                self.store.log(event='tool_call',client_name=str(client_name)[:100],session=session,tool_name=name,
+                               target=args.get('target',args.get('path',args.get('repo',args.get('image_path','')))),
+                               audit_id=args.get('audit_id',result.get('data',{}).get('audit_id','') if result else ''),
+                               duration_ms=round((time.monotonic()-started)*1000),validation=outcome,
+                               arguments=args,summary={'isError':result['isError'],'error':result.get('error'),
+                               'keys':list(result.get('data',{})),'issues':len(result.get('data',{}).get('issues',[]))} if result else {})
 
     async def execute(self, name, args, session):
         if name=='view_file':

@@ -306,6 +306,8 @@ def test_diagnostics_get_is_readonly_unknown_and_shows_guidance(diagnostics_clie
     assert report['write_probe'] is None
     assert report['write_status'] == 'unknown'
     assert report['model']['started'] is False
+    assert report['database']['integrity_check']['scope'] == 'base_file_only'
+    assert report['database']['integrity_check']['ignores_uncheckpointed_wal'] is True
     assert 'system temporary working directory' in report['writable_hint']
     assert 'audit --data-dir' in report['writable_hint']
     assert data_dir.exists()
@@ -357,7 +359,9 @@ def test_diagnostics_view_model_uses_probe_state_not_os_access():
     common = {
         'data_dir': {'configured_path': 'C:/work/state'},
         'database': {'path': 'C:/work/state/state.sqlite3', 'readonly': {'exists': True},
-                     'integrity_check': {'result': 'ok'}},
+                     'integrity_check': {'result': 'ok', 'scope': 'base_file_only',
+                                         'ignores_uncheckpointed_wal': True,
+                                         'wal_note': 'WAL is non-empty; integrity_check does not cover uncheckpointed WAL contents.'}},
         'model': {'tier': '8gb', 'status': 'ok', 'started': False},
         'scanners': {'semgrep': {'exists': True, 'executable': True},
                      'gitleaks': {'exists': False, 'executable': False}},
@@ -386,6 +390,8 @@ def test_diagnostics_view_model_uses_probe_state_not_os_access():
     assert 'Failed.' in views[1]['hint']
     assert views[2]['writeStatus'] == 'verified_writable'
     assert views[2]['hint'] == '写入权限已通过显式探针验证。'
+    assert 'integrity=ok（仅基础文件）' in result['elementView']['database']
+    assert 'does not cover uncheckpointed WAL' in result['elementView']['database']
     assert result['elementView']['model'] == '8gb · ok · started=false'
     assert result['elements']['hint']['hidden'] is False
     assert result['elements']['probe']['disabled'] is False
