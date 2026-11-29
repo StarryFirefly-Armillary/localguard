@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
+import hashlib
 import json
 from pathlib import Path
 import os
@@ -21,6 +22,16 @@ def alive(pid, started):
         return False
 
 
+def reviewer_identity(session):
+    """Stable, non-reversible label; never persist the raw session token."""
+    digest = hashlib.sha256(str(session).encode('utf-8')).hexdigest()
+    return 'session-' + digest[:12]
+
+
+def utc_timestamp():
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+
+
 class Store:
     def __init__(self, directory: Path, configuration: str = 'default'):
         self.configuration = configuration
@@ -33,7 +44,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS reads(session TEXT, path TEXT, hash TEXT, start INTEGER, end INTEGER, PRIMARY KEY(session,path));
                 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, time REAL, payload TEXT);
                 CREATE TABLE IF NOT EXISTS resource(name TEXT PRIMARY KEY, owner TEXT, pid INTEGER, started REAL);
-                CREATE TABLE IF NOT EXISTS reviews(audit_id TEXT, issue_id TEXT, decision TEXT, review_note TEXT NOT NULL DEFAULT '', PRIMARY KEY(audit_id,issue_id));
+                CREATE TABLE IF NOT EXISTS reviews(audit_id TEXT, issue_id TEXT, decision TEXT, review_note TEXT NOT NULL DEFAULT '', reviewed_at TEXT NOT NULL DEFAULT '', reviewer TEXT NOT NULL DEFAULT '', PRIMARY KEY(audit_id,issue_id));
                 CREATE TABLE IF NOT EXISTS scan_cache(key TEXT PRIMARY KEY, created REAL, payload TEXT);
             ''')
             if 'configuration' not in {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}:
@@ -50,6 +61,10 @@ class Store:
                 db.execute("ALTER TABLE reviews ADD COLUMN model_verdict TEXT NOT NULL DEFAULT ''")
             if 'review_note' not in review_cols:
                 db.execute("ALTER TABLE reviews ADD COLUMN review_note TEXT NOT NULL DEFAULT ''")
+            if 'reviewed_at' not in review_cols:
+                db.execute("ALTER TABLE reviews ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT ''")
+            if 'reviewer' not in review_cols:
+                db.execute("ALTER TABLE reviews ADD COLUMN reviewer TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
@@ -241,8 +256,10 @@ class Store:
             result = json.loads(row['result'])
             result['status'] = row['state']
             result['queue_position'] = db.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running') AND created<=?",(row['created'],)).fetchone()[0] if row['state']=='queued' else 0
-            decisions = {r['issue_id']: {'decision': r['decision'], 'note': r['review_note'] or ''}
-                         for r in db.execute('SELECT * FROM reviews WHERE audit_id=?',(audit_id,))}
+            decisions = {r['issue_id']: {
+                'decision': r['decision'], 'note': r['review_note'] or '',
+                'reviewed_at': r['reviewed_at'] or '', 'reviewer': r['reviewer'] or '',
+            } for r in db.execute('SELECT * FROM reviews WHERE audit_id=?',(audit_id,))}
             # Historical feedback per rule, shown as advisory context only —
             # never used to auto-suppress a finding.
             rule_stats = {}
@@ -252,9 +269,12 @@ class Store:
                 entry = rule_stats.setdefault(row['rule_id'], {'confirmed': 0, 'false_positive': 0})
                 entry[row['decision']] = row['n']
             for issue in result['issues']:
-                decision = decisions.get(issue['id'], {'decision': 'unreviewed', 'note': ''})
+                decision = decisions.get(issue['id'], {
+                    'decision': 'unreviewed', 'note': '', 'reviewed_at': '', 'reviewer': ''})
                 issue['review'] = decision['decision']
                 issue['review_note'] = decision['note']
+                issue['reviewed_at'] = decision['reviewed_at']
+                issue['reviewer'] = decision['reviewer']
                 ref = ''
                 for evidence in issue.get('evidence', []):
                     if isinstance(evidence, dict) and isinstance(evidence.get('raw_ref'), str):
@@ -328,17 +348,21 @@ class Store:
         locations = issue.get('locations') or []
         first = locations[0] if locations and isinstance(locations[0], dict) else {}
         verdict = (triage.get('verdict') or '') if triage else ''
+        reviewed_at = utc_timestamp()
+        reviewer = reviewer_identity(session)
         with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict,review_note) '
-                       'VALUES(?,?,?,?,?,?)',
-                       (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict, review_note or ''))
+            db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict,review_note,reviewed_at,reviewer) '
+                       'VALUES(?,?,?,?,?,?,?,?)',
+                       (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict,
+                        review_note or '', reviewed_at, reviewer))
         self.log(event='human_review',audit_id=audit_id,issue_id=issue_id,decision=decision,
-                 session=session, overruled_model=overridden,
+                 session=reviewer, reviewer=reviewer, overruled_model=overridden,
                  rule_id=rule_id, model_verdict=verdict or None,
                  scanner=scanner, engine=scanner,
                  path=str(first.get('path') or '')[:1000] or None,
                  line=first.get('line') if isinstance(first.get('line'), int) else None,
                  evidence_ref=evidence_ref or None)
+        return {'reviewed_at': reviewed_at, 'reviewer': reviewer}
 
     def baseline_for(self, target: str, exclude_id: str):
         """Most recent completed audit of the same target, for change review."""

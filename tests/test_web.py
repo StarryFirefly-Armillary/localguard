@@ -725,3 +725,70 @@ def test_ui_batch_note_snapshot_reset_and_partial_failure_message():
     assert result['selected'] == ['d']
     assert '成功 1 条，失败 1 条' in result['partialMessage']
     assert '失败项仍保持选中，但备注已清空，重试需重新填写' in result['partialMessage']
+
+
+def test_review_metadata_is_sanitized_and_repeat_does_not_duplicate(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [batch_review_issue('a' * 32)])
+
+    first = client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                             'decision': 'confirmed'}).json()
+    assert first['reviewed_at'].endswith('Z')
+    assert first['reviewer'].startswith('session-')
+    assert sid not in first['reviewer']
+    issue = registry.store.get(audit_id, sid)['issues'][0]
+    assert issue['reviewed_at'] == first['reviewed_at']
+    assert issue['reviewer'] == first['reviewer']
+
+    client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                     'decision': 'confirmed'})
+    with sqlite3.connect(registry.store.path) as db:
+        assert db.execute('SELECT COUNT(*) FROM reviews WHERE audit_id=? AND issue_id=?',
+                          (audit_id, 'a' * 32)).fetchone()[0] == 1
+        payloads = [row[0] for row in db.execute('SELECT payload FROM logs')]
+    assert all(sid not in payload for payload in payloads)
+
+
+def test_batch_review_returns_metadata(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target,
+                          [batch_review_issue('a' * 32), batch_review_issue('b' * 32)])
+    response = client.post(f'/api/audits/{audit_id}/reviews/batch',
+                           json={'issue_ids': ['a' * 32, 'b' * 32], 'decision': 'false_positive'}).json()
+    assert response['success_count'] == 2
+    for item in response['results']:
+        assert item['reviewed_at'].endswith('Z')
+        assert item['reviewer'].startswith('session-')
+        assert sid not in item['reviewer']
+    issues = registry.store.get(audit_id, sid)['issues']
+    assert [issue['reviewed_at'] for issue in issues] == [item['reviewed_at'] for item in response['results']]
+
+
+def test_export_csv_escapes_review_metadata_formula_prefix(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [batch_review_issue('a' * 32)])
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed')
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute("UPDATE reviews SET reviewed_at='=cmd|at', reviewer='=cmd|who' "
+                   "WHERE audit_id=? AND issue_id=?", (audit_id, 'a' * 32))
+    response = client.get(f'/api/audits/{audit_id}/export.csv')
+    assert response.status_code == 200
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    row = dict(zip(rows[0], rows[1]))
+    assert row['reviewed_at'] == "'=cmd|at"
+    assert row['reviewer'] == "'=cmd|who"
+
+
+def test_ui_review_metadata_helper():
+    result = run_ui(
+        'state.reviewMeta.set("a",{reviewed_at:"2026-11-29T12:00:00Z",reviewer:"session-abc"});'
+        'const saved=reviewMetaOf({id:"a"});'
+        'const legacy=reviewMetaOf({id:"b"});'
+        'return {saved, legacyAt: displayReviewMeta(legacy.reviewed_at), legacyBy: displayReviewMeta(legacy.reviewer)};'
+    )
+    assert result['saved'] == {'reviewed_at': '2026-11-29T12:00:00Z', 'reviewer': 'session-abc'}
+    assert result['legacyAt'] == '未知'
+    assert result['legacyBy'] == '未知'

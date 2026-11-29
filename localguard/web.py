@@ -68,7 +68,8 @@ CHAT_INPUT = Draft202012Validator({
 HISTORY_BUDGET = 16000
 REVIEW_NOTE_MAX = 1000
 CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
-              'severity', 'category', 'cwe', 'review_status', 'triage_verdict', 'review_note')
+              'severity', 'category', 'cwe', 'review_status', 'triage_verdict', 'review_note',
+              'reviewed_at', 'reviewer')
 CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
 
 
@@ -176,9 +177,9 @@ def create_app(config: Config | None = None):
         if not isinstance(data, dict):
             raise ValueError('Request body must be an object')
         note = review_note_from(data)
-        registry.store.review(data['audit_id'], session(request), data['issue_id'],
-                              data['decision'], note)
-        return {'ok':True}
+        meta = registry.store.review(data['audit_id'], session(request), data['issue_id'],
+                                     data['decision'], note)
+        return {'ok': True, **meta}
 
     @app.post('/api/audits/{audit_id}/reviews/batch')
     async def batch_review(audit_id: str, request: Request):
@@ -207,8 +208,8 @@ def create_app(config: Config | None = None):
                            'error': 'issue_id does not belong to this audit'}
             else:
                 try:
-                    registry.store.review(audit_id, sid, issue_id, decision, note)
-                    outcome = {'issue_id': issue_id, 'ok': True, 'status': 'updated', 'error': None}
+                    meta = registry.store.review(audit_id, sid, issue_id, decision, note)
+                    outcome = {'issue_id': issue_id, 'ok': True, 'status': 'updated', 'error': None, **meta}
                 except Exception as exc:
                     logger.warning('batch_review_failed audit_id=%s issue_id=%s error=%s detail=%s',
                                    audit_id, issue_id, type(exc).__name__, safe_exception_detail(exc))
@@ -277,6 +278,8 @@ def create_app(config: Config | None = None):
                 csv_cell(issue.get('review') or 'unreviewed'),
                 csv_cell(triage.get('verdict')),
                 csv_cell(issue.get('review_note')),
+                csv_cell(issue.get('reviewed_at')),
+                csv_cell(issue.get('reviewer')),
             ])
         content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
         return Response(content, media_type='text/csv',

@@ -133,10 +133,14 @@ def test_store_migrates_legacy_review_note_column(tmp_path):
     with sqlite3.connect(store.path) as db:
         columns = {row[1] for row in db.execute('PRAGMA table_info(reviews)')}
         assert 'review_note' in columns
-        assert db.execute("SELECT review_note FROM reviews WHERE audit_id='old'").fetchone()[0] == ''
+        assert 'reviewed_at' in columns
+        assert 'reviewer' in columns
+        legacy = db.execute("SELECT review_note, reviewed_at, reviewer FROM reviews WHERE audit_id='old'").fetchone()
+        assert tuple(legacy) == ('', '', '')
 
     fresh_dir = tmp_path / 'fresh-state'
     fresh_dir.mkdir()
     fresh = Store(fresh_dir)
     with sqlite3.connect(fresh.path) as db:
-        assert 'review_note' in {row[1] for row in db.execute('PRAGMA table_info(reviews)')}
+        columns = {row[1] for row in db.execute('PRAGMA table_info(reviews)')}
+        assert {'review_note', 'reviewed_at', 'reviewer'} <= columns

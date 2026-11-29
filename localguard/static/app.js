@@ -18,7 +18,7 @@
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
-    reviews: new Map(), reviewNotes: new Map(), noteDrafts: new Map(),
+    reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     environmentWarnings: [],
@@ -506,6 +506,7 @@
     state.expandedIssues.clear();
     state.reviews.clear();
     state.reviewNotes.clear();
+    state.reviewMeta.clear();
     state.noteDrafts.clear();
     state.selectedIssues.clear();
     state.batchDecision = null;
@@ -653,6 +654,12 @@
     const id = String(issue?.id || '');
     if (state.reviewNotes.has(id)) return state.reviewNotes.get(id);
     return text(issue?.review_note, '');
+  }
+  function displayReviewMeta(value) { return text(value, '') || '未知'; }
+  function reviewMetaOf(issue) {
+    const id = String(issue?.id || '');
+    if (state.reviewMeta.has(id)) return state.reviewMeta.get(id);
+    return { reviewed_at: text(issue?.reviewed_at, ''), reviewer: text(issue?.reviewer, '') };
   }
 
   function moduleItems() {
@@ -962,7 +969,11 @@
     card.append(details);
     const review = node('div', 'review-area');
     const reviewStatus = node('div', 'review-status');
-    reviewStatus.append(node('span', '', `复核：${DECISIONS[decision]}`), node('span', '', issue.needs_human_review ? '需要人工确认' : '人工复核'));
+    const meta = reviewMetaOf(issue);
+    reviewStatus.append(
+      node('span', '', `复核：${DECISIONS[decision]}`),
+      node('span', '', `最后复核：${displayReviewMeta(meta.reviewed_at)} · ${displayReviewMeta(meta.reviewer)}`),
+      node('span', '', issue.needs_human_review ? '需要人工确认' : '人工复核'));
     review.append(reviewStatus);
     const actions = node('div', 'review-actions');
     [['confirmed', '确认问题'], ['false_positive', '标记误报'], ['unreviewed', '待复核']].forEach(([value, label]) => {
@@ -1009,12 +1020,16 @@
     state.reviewErrors.delete(issueId);
     renderIssues();
     try {
-      await request('/api/review', { method: 'POST', body: {
+      const saved = await request('/api/review', { method: 'POST', body: {
         audit_id: auditId, issue_id: issueId, decision, review_note: reviewNote
       } });
       if (state.audit?.audit_id !== auditId) return;
       state.reviews.set(issueId, decision);
       state.reviewNotes.set(issueId, reviewNote);
+      state.reviewMeta.set(issueId, {
+        reviewed_at: text(saved?.reviewed_at, '未知'),
+        reviewer: text(saved?.reviewer, '未知'),
+      });
       state.noteDrafts.delete(issueId);
       announce(`复核状态已保存：${DECISIONS[decision]}。`);
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
@@ -1039,6 +1054,10 @@
       if (!item || !item.ok) return;
       state.reviews.set(item.issue_id, decision);
       state.reviewNotes.set(item.issue_id, reviewNote);
+      state.reviewMeta.set(item.issue_id, {
+        reviewed_at: text(item.reviewed_at, '未知'),
+        reviewer: text(item.reviewer, '未知'),
+      });
       state.noteDrafts.delete(item.issue_id);
       state.selectedIssues.delete(item.issue_id);
       succeeded.push(item.issue_id);
