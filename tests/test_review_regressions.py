@@ -11,6 +11,7 @@ from localguard.paths import BoundaryError,PathPolicy
 from localguard.registry import ToolRegistry
 from localguard.reporting import from_finding
 from localguard.serialization import tool_text
+from localguard import storage as storage_mod
 from localguard.storage import Store
 
 
@@ -144,3 +145,38 @@ def test_store_migrates_legacy_review_note_column(tmp_path):
     with sqlite3.connect(fresh.path) as db:
         columns = {row[1] for row in db.execute('PRAGMA table_info(reviews)')}
         assert {'review_note', 'reviewed_at', 'reviewer'} <= columns
+
+
+def test_store_review_retries_transient_locked_write(tmp_path, monkeypatch):
+    registry = make_registry(tmp_path)
+    root = registry.config.allowed_roots[0]
+    queued = registry.store.enqueue('review-s', {'target': str(root)})
+    audit_id = queued['audit_id']
+    issue = from_finding({
+        'path': 'a.txt', 'line': 1, 'title': 'Example', 'severity': 'high',
+        'category': 'other', 'cwe': 'CWE-20', 'tool': 'patterns', 'rule_id': 'r',
+    }, 'sample')
+    registry.store.update(audit_id, {
+        'status': 'completed', 'root': str(root), 'issues': [issue], 'warnings': [],
+    })
+
+    real_connect = registry.store.connect
+    calls = {'count': 0}
+
+    def flaky_connect():
+        calls['count'] += 1
+        if calls['count'] == 2:
+            raise sqlite3.OperationalError('database is locked')
+        return real_connect()
+
+    monkeypatch.setattr(registry.store, 'connect', flaky_connect)
+    monkeypatch.setattr(storage_mod.time, 'sleep', lambda _seconds: None)
+
+    meta = registry.store.review(audit_id, 'review-s', issue['id'], 'confirmed')
+    assert meta['reviewed_at'].endswith('Z')
+    assert meta['reviewer'].startswith('session-')
+    assert calls['count'] >= 3
+    with sqlite3.connect(registry.store.path) as db:
+        row = db.execute('SELECT decision, reviewer FROM reviews WHERE audit_id=? AND issue_id=?',
+                         (audit_id, issue['id'])).fetchone()
+    assert row == ('confirmed', meta['reviewer'])

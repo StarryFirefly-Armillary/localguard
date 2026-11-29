@@ -32,6 +32,11 @@ def utc_timestamp():
     return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
 
 
+def is_transient_sqlite_error(exc):
+    message = str(exc).lower()
+    return 'readonly' in message or 'locked' in message or 'busy' in message
+
+
 class Store:
     def __init__(self, directory: Path, configuration: str = 'default'):
         self.configuration = configuration
@@ -92,8 +97,7 @@ class Store:
                     db.execute('INSERT INTO logs(time,payload) VALUES (?,?)', (time.time(), record))
                 return
             except sqlite3.OperationalError as exc:
-                message = str(exc).lower()
-                if attempt < 7 and ('readonly' in message or 'locked' in message or 'busy' in message):
+                if attempt < 7 and is_transient_sqlite_error(exc):
                     _time.sleep(min(1.5, 0.1 * (2 ** attempt)))
                     continue
                 raise
@@ -242,8 +246,7 @@ class Store:
                                (result['status'], payload, audit_id))
                 return
             except sqlite3.OperationalError as exc:
-                message = str(exc).lower()
-                if attempt < 7 and ('readonly' in message or 'locked' in message or 'busy' in message):
+                if attempt < 7 and is_transient_sqlite_error(exc):
                     _time.sleep(min(1.5, 0.1 * (2 ** attempt)))
                     continue
                 raise
@@ -350,11 +353,19 @@ class Store:
         verdict = (triage.get('verdict') or '') if triage else ''
         reviewed_at = utc_timestamp()
         reviewer = reviewer_identity(session)
-        with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict,review_note,reviewed_at,reviewer) '
-                       'VALUES(?,?,?,?,?,?,?,?)',
-                       (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict,
-                        review_note or '', reviewed_at, reviewer))
+        for attempt in range(8):
+            try:
+                with self.connect() as db:
+                    db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict,review_note,reviewed_at,reviewer) '
+                               'VALUES(?,?,?,?,?,?,?,?)',
+                               (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict,
+                                review_note or '', reviewed_at, reviewer))
+                break
+            except sqlite3.OperationalError as exc:
+                if attempt < 7 and is_transient_sqlite_error(exc):
+                    time.sleep(min(1.5, 0.1 * (2 ** attempt)))
+                    continue
+                raise
         self.log(event='human_review',audit_id=audit_id,issue_id=issue_id,decision=decision,
                  session=reviewer, reviewer=reviewer, overruled_model=overridden,
                  rule_id=rule_id, model_verdict=verdict or None,

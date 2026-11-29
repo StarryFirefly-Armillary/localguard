@@ -571,7 +571,7 @@ def test_batch_review_rejects_foreign_audit_and_invalid_decision(chat_client):
     assert response.status_code == 400
 
 
-def test_batch_review_unknown_issue_and_partial_failure(chat_client):
+def test_batch_review_unknown_issue_and_partial_failure(chat_client, caplog):
     client, registry, target, _ = chat_client
     sid = client.cookies.get('localguard_session')
     audit_id = seed_audit(registry, sid, target,
@@ -585,9 +585,12 @@ def test_batch_review_unknown_issue_and_partial_failure(chat_client):
     with sqlite3.connect(registry.store.path) as db:
         assert db.execute('SELECT COUNT(*) FROM reviews WHERE audit_id=?', (audit_id,)).fetchone()[0] == 0
 
-    partial = client.post(endpoint, json={'issue_ids': ['a' * 32, 'f' * 32],
-                                          'decision': 'false_positive'}).json()
-    assert partial['success_count'] == 1
+    with caplog.at_level(logging.WARNING, logger='localguard.web'):
+        partial = client.post(endpoint, json={'issue_ids': ['a' * 32, 'f' * 32],
+                                              'decision': 'false_positive'}).json()
+    failure_details = [record.getMessage() for record in caplog.records
+                       if 'batch_review_failed' in record.getMessage()]
+    assert partial['success_count'] == 1, f'batch_review_failed details: {failure_details}'
     assert partial['failure_count'] == 1
     assert [item['status'] for item in partial['results']] == ['updated', 'unknown_issue']
     with sqlite3.connect(registry.store.path) as db:
