@@ -104,7 +104,7 @@ python -m localguard --config <config> mcp --data-dir <temp-work-dir>
 }
 ```
 
-`tools/list` 暴露 12 个工具：`view_file`、`list_tree`、`get_ast`、`run_scanner`、`git_diff`、`audit_repository`、`get_audit_status`、`cancel_audit`、`list_audits`、`doctor`、`analyze_image`、`clone_repository`（内部 `rank_and_report` 不暴露）。`cancel_audit` 停止正在运行/排队的任务（会终止扫描子进程），`list_audits` 列出本会话最近任务供页面刷新后恢复。`clone_repository` 是唯一联网工具，仅拉取白名单 HTTPS 仓库到本地；审查本身始终离线。自带 UI 调用时需在弹窗中显式确认；MCP 客户端调用不做交互确认，而是受 host 白名单、禁凭据/端口、禁 submodule/hook、`--depth 2` 与目标目录隔离约束——自动化编排依赖这一非交互行为。描述中包含功能边界、参数示例、返回结构与限制，输入在 schema 层用 enum / pattern 约束，输出遵循严格 schema。
+`tools/list` 暴露 13 个工具：`view_file`、`list_tree`、`get_ast`、`run_scanner`、`git_diff`、`audit_repository`、`get_audit_status`、`cancel_audit`、`list_audits`、`compare_audits`、`doctor`、`analyze_image`、`clone_repository`（内部 `rank_and_report` 不暴露）。`cancel_audit` 停止正在运行/排队的任务（会终止扫描子进程），`list_audits` 列出本会话最近任务供页面刷新后恢复，`compare_audits` 对比本会话同一目标下的两次审计，仅返回新增/已解决/持续 finding 的计数与元数据。`clone_repository` 是唯一联网工具，仅拉取白名单 HTTPS 仓库到本地；审查本身始终离线。自带 UI 调用时需在弹窗中显式确认；MCP 客户端调用不做交互确认，而是受 host 白名单、禁凭据/端口、禁 submodule/hook、`--depth 2` 与目标目录隔离约束——自动化编排依赖这一非交互行为。描述中包含功能边界、参数示例、返回结构与限制，输入在 schema 层用 enum / pattern 约束，输出遵循严格 schema。
 
 典型调用流程：
 

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 import jsonschema
 
 from . import diagnostics
+from .audit_compare import compare_audits as compare_audit_results
 from .config import Config
 from .engine import AuditEngine
 from .lines import source_lines
@@ -192,6 +193,10 @@ class ToolRegistry:
             return self.engine.cancel(args['audit_id'], session)
         if name=='list_audits':
             return {'audits': self.store.recent(session, args.get('limit', 10))}
+        if name=='compare_audits':
+            base = self.store.get(args['base_audit_id'], session)
+            current = self.store.get(args['current_audit_id'], session)
+            return compare_audit_results(base, current)
         if name=='git_diff':
             async with self.store.resource():
                 return await self.engine.diff(args['repo'],args.get('base','HEAD~1'),args.get('head','HEAD'))

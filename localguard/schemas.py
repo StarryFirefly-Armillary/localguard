@@ -30,6 +30,17 @@ LOCATION = obj({'path': string(minLength=1), 'line': integer(1), 'snippet_hash':
 # may be a JSON pointer like '#/results/66' and is NOT a rule id.
 EVIDENCE = obj({'tool': string(), 'raw_ref': string(), 'rule_id': string(),
                 'range': array(integer(1), 2)}, ['tool'])
+NULLABLE_STRING = {'anyOf': [string(), {'type': 'null'}]}
+NULLABLE_LINE = {'anyOf': [integer(), {'type': 'null'}]}
+COMPARISON_FINDING = obj({
+    'issue_id': NULLABLE_STRING, 'rule_id': NULLABLE_STRING, 'scanner': NULLABLE_STRING,
+    'path': NULLABLE_STRING, 'line': NULLABLE_LINE, 'severity': NULLABLE_STRING,
+    'review_status': string(),
+}, ['issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status'])
+COMPARISON_GROUP = obj({'count': integer(0), 'issues': array(COMPARISON_FINDING, 10000)},
+                       ['count', 'issues'])
+COMPARISON = obj({'added': COMPARISON_GROUP, 'removed': COMPARISON_GROUP,
+                  'unchanged': COMPARISON_GROUP}, ['added', 'removed', 'unchanged'])
 
 
 def rule_id_from_evidence(evidence: dict | None) -> str | None:
@@ -162,6 +173,10 @@ TOOLS = {
                                   'progress': integer(), 'issue_count': integer(), 'created': integer(0, 2000000000)},
                                  ['audit_id', 'status', 'target', 'progress', 'issue_count']), 50)},
             ['audits'])),
+    'compare_audits': tool(
+        'Compare two audits owned by this client session and the same target. Example base_audit_id=32-character lowercase hex,current_audit_id=32-character lowercase hex. Returns only metadata counts and details for added, removed and unchanged findings (issue_id, rule_id, scanner, path, line, severity, review_status); never source snippets, secrets or raw scanner payloads.',
+        obj({'base_audit_id': ID, 'current_audit_id': ID}, ['base_audit_id', 'current_audit_id']),
+        COMPARISON),
     'doctor': tool(
         'Read-only environment diagnostics for AI clients. Returns allowed roots, data_dir and database/WAL/SHM status, scanner availability, model tier/file state (started=false), and write_status=unknown with a system temporary working-directory hint. Database integrity_check has scope=base_file_only and ignores_uncheckpointed_wal=true; a non-empty WAL adds wal_note. This tool never runs a write probe, starts a model, modifies configuration, or writes to the database. To verify write access, use the explicit CLI `doctor --probe-write` or the UI "测试写入权限" button.',
         obj({}, []), deepcopy(DIAGNOSTICS)),
