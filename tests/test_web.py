@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from contextlib import contextmanager
 import csv
 import io
 import json
@@ -8,6 +9,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -951,3 +953,124 @@ def test_compare_export_csv_rejects_bad_inputs(chat_client):
 def test_ui_compare_export_filename():
     result = run_ui("return compareExportFilename('abc-123/456', '中文current');")
     assert result == 'localguard-compare-abc-123_-__curren.csv'
+
+
+def test_review_history_order_fields_legacy_and_redaction(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target,
+                          [batch_review_issue('a' * 32), batch_review_issue('b' * 32)])
+    legacy_time = time.time() - 100
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute('INSERT INTO logs(time,payload) VALUES(?,?)', (legacy_time, json.dumps({
+            'event': 'human_review', 'audit_id': audit_id, 'issue_id': 'a' * 32,
+            'decision': 'confirmed', 'session': 'RAW_SESSION_SECRET',
+            'time': legacy_time,
+        })))
+
+    note_secret = 'NOTE_SECRET_DO_NOT_LOG'
+    client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'b' * 32,
+                                     'decision': 'confirmed', 'review_note': note_secret})
+    client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'b' * 32,
+                                     'decision': 'false_positive', 'review_note': note_secret})
+
+    endpoint = f'/api/audits/{audit_id}/review-history'
+    response = client.get(endpoint)
+    assert response.status_code == 200
+    history = response.json()['history']
+    assert len(history) == 3
+    assert [entry['decision'] for entry in history] == ['confirmed', 'confirmed', 'false_positive']
+    assert history[0]['reviewer'] is None
+    assert history[0]['rule_id'] is None
+    assert history[0]['path'] is None
+    assert history[0]['line'] is None
+    for entry in history[1:]:
+        assert entry['reviewer'].startswith('session-')
+        assert entry['rule_id'] == 'lg.fixture'
+        assert entry['path'] == 'C:/src/fixture.py'
+        assert entry['line'] == 1
+    for entry in history:
+        assert set(entry) == {'time', 'reviewer', 'decision', 'rule_id', 'path', 'line'}
+        assert entry['time'].endswith('Z')
+    for forbidden in (sid, 'RAW_SESSION_SECRET', note_secret, 'SECRET_SOURCE_SNIPPET'):
+        assert forbidden not in response.text
+    with sqlite3.connect(registry.store.path) as db:
+        payloads = [row[0] for row in db.execute('SELECT payload FROM logs')]
+    assert all(note_secret not in payload for payload in payloads)
+
+    filtered = client.get(endpoint, params={'issue_id': 'a' * 32})
+    assert [entry['decision'] for entry in filtered.json()['history']] == ['confirmed']
+
+
+def test_review_history_requires_ownership(chat_client):
+    client, registry, target, _ = chat_client
+    foreign = seed_audit(registry, 'other-session', target, [batch_review_issue('a' * 32)])
+    response = client.get(f'/api/audits/{foreign}/review-history')
+    assert response.status_code == 400
+    assert 'Unknown audit_id for this session' in response.json()['error']
+
+
+def test_ui_review_history_helpers():
+    result = run_ui('''
+      const legacy = reviewHistoryLine({time: null, reviewer: null, decision: null,
+        rule_id: null, path: null, line: null});
+      const current = reviewHistoryLine({time: '2026-11-30T00:00:00Z', reviewer: 'session-abc',
+        decision: 'confirmed', rule_id: 'lg.rule', path: 'C:/src/a.py', line: 12});
+      return {legacy, current};
+    ''')
+    assert result['legacy'] == '未知 · 未知 · 未知 · 未知 · 未知:未知'
+    assert result['current'] == (
+        '2026-11-30T00:00:00Z · session-abc · confirmed · lg.rule · C:/src/a.py:12')
+
+
+def test_store_review_history_sql_filters_order_limit_and_legacy(chat_client, monkeypatch):
+    _, registry, _, _ = chat_client
+    store = registry.store
+    audit_id = 'a' * 32
+    other_audit = 'b' * 32
+    issue_id = 'c' * 32
+
+    with sqlite3.connect(store.path) as db:
+        db.execute('INSERT INTO logs(time,payload) VALUES(?,?)', (time.time() - 100, json.dumps({
+            'event': 'human_review', 'audit_id': audit_id, 'issue_id': issue_id,
+            'decision': 'confirmed', 'session': 'RAW_SESSION_SECRET',
+        })))
+    store.log(event='scan_completed', audit_id=audit_id, issue_id=issue_id,
+              decision='confirmed')
+    store.log(event='human_review', audit_id=other_audit, issue_id=issue_id,
+              decision='confirmed')
+    store.log(event='human_review', audit_id=audit_id, issue_id='f' * 32,
+              decision='confirmed')
+    store.log(event='human_review', audit_id=audit_id, issue_id=issue_id,
+              decision='confirmed')
+    store.log(event='human_review', audit_id=audit_id, issue_id=issue_id,
+              decision='false_positive')
+
+    traces = []
+    real_connect = store.connect
+
+    @contextmanager
+    def traced_connect():
+        with real_connect() as db:
+            db.set_trace_callback(traces.append)
+            yield db
+
+    monkeypatch.setattr(store, 'connect', traced_connect)
+    history = store.review_history(audit_id, issue_id, limit=2)
+    sql = ' '.join(traces)
+
+    assert [entry['decision'] for entry in history] == ['confirmed', 'confirmed']
+    assert history[0]['reviewer'] is None
+    assert 'time' in history[0]
+    assert "json_extract(payload,'$.event')='human_review'" in sql
+    assert "json_extract(payload,'$.audit_id')=" in sql
+    assert "json_extract(payload,'$.issue_id')=" in sql
+    assert 'ORDER BY id ASC, time ASC' in sql
+    assert 'LIMIT ' in sql
+    assert 'SELECT time,payload FROM logs WHERE ' in sql
+    assert 'RAW_SESSION_SECRET' not in json.dumps(history)
+
+    assert len(store.review_history(audit_id, issue_id, limit=1)) == 1
+    all_issues = store.review_history(audit_id, limit=10)
+    assert len(all_issues) == 4
+    assert [entry['decision'] for entry in all_issues][-1] == 'false_positive'

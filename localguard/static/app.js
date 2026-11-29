@@ -19,6 +19,7 @@
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
+    reviewHistory: new Map(), reviewHistoryLoading: new Set(),
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
@@ -520,6 +521,25 @@
     }
   }
 
+  async function loadReviewHistory(issueId) {
+    if (!state.ready || !state.audit?.audit_id || !issueId) return;
+    if (state.reviewHistory.has(issueId) || state.reviewHistoryLoading.has(issueId)) return;
+    const auditId = state.audit.audit_id;
+    state.reviewHistoryLoading.add(issueId);
+    renderIssues();
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/review-history?issue_id=${encodeURIComponent(issueId)}`);
+      if (state.audit?.audit_id === auditId) {
+        state.reviewHistory.set(issueId, Array.isArray(result.history) ? result.history : []);
+      }
+    } catch {
+      if (state.audit?.audit_id === auditId) state.reviewHistory.set(issueId, []);
+    } finally {
+      state.reviewHistoryLoading.delete(issueId);
+      if (state.audit?.audit_id === auditId) renderIssues();
+    }
+  }
+
   function renderComparison() {
     const result = state.comparison;
     const summary = $('compare-summary');
@@ -601,6 +621,8 @@
     state.reviews.clear();
     state.reviewNotes.clear();
     state.reviewMeta.clear();
+    state.reviewHistory.clear();
+    state.reviewHistoryLoading.clear();
     state.noteDrafts.clear();
     state.selectedIssues.clear();
     state.batchDecision = null;
@@ -750,6 +772,10 @@
     return text(issue?.review_note, '');
   }
   function displayReviewMeta(value) { return text(value, '') || '未知'; }
+  function reviewHistoryLine(entry) {
+    const value = (key) => displayReviewMeta(entry?.[key]);
+    return `${value('time')} · ${value('reviewer')} · ${value('decision')} · ${value('rule_id')} · ${value('path')}:${value('line')}`;
+  }
   function reviewMetaOf(issue) {
     const id = String(issue?.id || '');
     if (state.reviewMeta.has(id)) return state.reviewMeta.get(id);
@@ -1059,7 +1085,10 @@
     details.open = state.expandedIssues.has(id);
     const evidence = Array.isArray(issue.evidence) ? issue.evidence : [];
     details.append(node('summary', '', `证据来源与修复建议 · ${evidence.length} 条证据`));
-    details.addEventListener('toggle', () => { if (details.open) state.expandedIssues.add(id); else state.expandedIssues.delete(id); });
+    details.addEventListener('toggle', () => {
+      if (details.open) { state.expandedIssues.add(id); loadReviewHistory(id); }
+      else state.expandedIssues.delete(id);
+    });
     const evidenceList = node('ul', 'evidence-list');
     evidence.forEach((entry) => {
       if (!entry || typeof entry !== 'object') return;
@@ -1077,6 +1106,16 @@
       if (location.snippet_hash) details.append(node('p', 'evidence-ref mono', `定位快照 · ${text(location.snippet_hash)}`));
     });
     details.append(node('h5', '', '修复建议'), node('p', 'issue-remediation', text(issue.remediation, '暂无修复建议，请结合原始证据人工判断。')));
+    const historyBox = node('div', 'review-history');
+    historyBox.append(node('h5', '', '复核历史'));
+    const historyList = node('ul', 'review-history-list');
+    const history = state.reviewHistory.get(id);
+    if (!history) historyList.append(node('li', 'muted', state.reviewHistoryLoading.has(id) ? '正在加载复核历史…' : '展开详情后加载复核历史。'));
+    else if (!history.length) historyList.append(node('li', 'muted', '暂无复核历史。'));
+    else history.forEach((entry) => historyList.append(node('li', 'mono', reviewHistoryLine(entry))));
+    historyBox.append(historyList);
+    details.append(historyBox);
+    if (details.open) loadReviewHistory(id);
     card.append(details);
     const review = node('div', 'review-area');
     const reviewStatus = node('div', 'review-status');
@@ -1142,6 +1181,7 @@
         reviewer: text(saved?.reviewer, '未知'),
       });
       state.noteDrafts.delete(issueId);
+      state.reviewHistory.delete(issueId);
       announce(`复核状态已保存：${DECISIONS[decision]}。`);
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
     } catch (error) {
@@ -1170,6 +1210,7 @@
         reviewer: text(item.reviewer, '未知'),
       });
       state.noteDrafts.delete(item.issue_id);
+      state.reviewHistory.delete(item.issue_id);
       state.selectedIssues.delete(item.issue_id);
       succeeded.push(item.issue_id);
     });

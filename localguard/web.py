@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 import re
 import secrets
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -81,6 +82,23 @@ def csv_cell(value: object) -> str:
     if text and text[0] in CSV_FORMULA_PREFIXES:
         return "'" + text
     return text
+
+
+def review_history_entry(payload: dict, fallback_time: float) -> dict:
+    timestamp = payload.get('time', fallback_time)
+    try:
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(float(timestamp)))
+    except (TypeError, ValueError, OverflowError):
+        stamp = ''
+    line = payload.get('line')
+    return {
+        'time': stamp,
+        'reviewer': payload.get('reviewer') or None,
+        'decision': payload.get('decision') or None,
+        'rule_id': payload.get('rule_id') or None,
+        'path': payload.get('path') or None,
+        'line': line if isinstance(line, int) else None,
+    }
 
 
 def create_app(config: Config | None = None):
@@ -231,6 +249,13 @@ def create_app(config: Config | None = None):
         # Advisory quality metrics from past human reviews. No findings are
         # suppressed by these numbers; they only inform the user.
         return registry.store.triage_accuracy()
+
+    @app.get('/api/audits/{audit_id}/review-history')
+    async def review_history(audit_id: str, request: Request, issue_id: str = '', limit: int = 200):
+        registry.store.get(audit_id, session(request))
+        payloads = registry.store.review_history(audit_id, issue_id or None, limit)
+        return {'history': [review_history_entry(payload, payload.get('time', 0))
+                            for payload in payloads]}
 
     @app.get('/api/audits/compare/export')
     async def compare_export(request: Request, base: str = '', current: str = ''):

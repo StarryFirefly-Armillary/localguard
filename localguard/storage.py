@@ -324,6 +324,48 @@ class Store:
             })
         return audits
 
+    def review_history(self, audit_id, issue_id=None, limit=200):
+        """Structured human-review events for one audit, oldest first.
+
+        Filtering happens in SQLite (JSON1) so unrelated log rows are never
+        returned to the caller. A bounded LIMIT keeps legacy audit logs cheap
+        to read. The payload keeps its original fields; `time` is filled from
+        the log row when an old event lacks it.
+        """
+        try:
+            bounded = max(1, min(int(limit), 1000))
+        except (TypeError, ValueError):
+            bounded = 200
+        sql = ("SELECT time,payload FROM logs "
+               "WHERE json_extract(payload,'$.event')='human_review' "
+               "AND json_extract(payload,'$.audit_id')=?")
+        params = [audit_id]
+        if issue_id:
+            sql += " AND json_extract(payload,'$.issue_id')=?"
+            params.append(issue_id)
+        sql += " ORDER BY id ASC, time ASC LIMIT ?"
+        params.append(bounded)
+        with self.connect() as db:
+            rows = db.execute(sql, params).fetchall()
+        entries = []
+        for row in rows:
+            try:
+                payload = json.loads(row['payload'])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            line = payload.get('line')
+            entries.append({
+                'time': payload.get('time', row['time']),
+                'reviewer': payload.get('reviewer'),
+                'decision': payload.get('decision'),
+                'rule_id': payload.get('rule_id'),
+                'path': payload.get('path'),
+                'line': line if isinstance(line, int) else None,
+            })
+        return entries
+
     def review(self, audit_id, session, issue_id, decision, review_note=''):
         result = self.get(audit_id,session)
         if decision not in ('confirmed','false_positive','unreviewed'):
