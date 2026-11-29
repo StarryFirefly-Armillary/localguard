@@ -220,11 +220,11 @@ progress::-moz-progress-bar { background: var(--accent); }
 .severity-filters button { border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 11px; padding: 5px 11px; min-height: 28px; }
 .severity-filters button:hover { background: #ececef; }
 .severity-filters button[aria-pressed="true"] { background: var(--accent); color: #fff; }
-.filter-row { display: flex; gap: 8px; }
+.filter-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .filter-row input, .filter-row select { padding: 7px 10px; font-size: 11px; background: #fff; }
 .filter-row input { flex: 1; width: 0; }
 .filter-row select { width: 120px; }
-.results-note { display: none; }
+.results-note { display: flex; align-items: center; gap: 8px; }
 .issues-list { padding: 12px; max-height: 845px; overflow: auto; scrollbar-gutter: stable; }
 .empty-state { display: flex; align-items: center; flex-direction: column; justify-content: center; text-align: center; min-height: 280px; padding: 30px 24px; }
 .empty-state h4 { font-weight: 600; font-size: 14px; margin-bottom: 8px; }

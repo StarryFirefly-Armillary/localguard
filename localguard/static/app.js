@@ -729,25 +729,90 @@
   function locationsOf(issue) { return Array.isArray(issue.locations) ? issue.locations.filter((location) => location && typeof location === 'object') : []; }
   function isStale(location) { const path = resolvePath(state.audit?.root, location.path); return Boolean(location.stale || (path && state.changedFiles.has(path))); }
 
+  function issueIdentity(issue) {
+    const entry = issue && typeof issue === 'object' ? issue : {};
+    const evidence = Array.isArray(entry.evidence)
+      ? entry.evidence.find((item) => item && typeof item === 'object') || {} : {};
+    const evidenceRule = typeof evidence.raw_ref === 'string' && !evidence.raw_ref.startsWith('#/')
+      ? evidence.raw_ref : '';
+    const ruleId = text(entry.rule_id || evidence.rule_id || evidenceRule, 'N/A');
+    const scanner = text(entry.scanner || evidence.tool || entry.engine, 'N/A');
+    const engine = text(entry.engine, 'N/A');
+    return { rule_id: ruleId, scanner, engine };
+  }
+
+  function findingsFilterOptions(list) {
+    const rules = new Set();
+    const scanners = new Set();
+    (Array.isArray(list) ? list : []).filter((issue) => issue && typeof issue === 'object').forEach((issue) => {
+      const identity = issueIdentity(issue);
+      rules.add(identity.rule_id);
+      scanners.add(identity.scanner);
+      scanners.add(identity.engine);
+    });
+    return {
+      rule_ids: [...rules].sort((a, b) => a.localeCompare(b, 'zh-CN')),
+      scanners: [...scanners].sort((a, b) => a.localeCompare(b, 'zh-CN')),
+    };
+  }
+
+  function filteredFindings(list, filters = {}) {
+    const search = text(filters.search).trim().toLocaleLowerCase();
+    return (Array.isArray(list) ? list : []).filter((issue) => {
+      if (!issue || typeof issue !== 'object') return false;
+      const identity = issueIdentity(issue);
+      const searchable = [issue.title, issue.id, issue.cwe, issue.category, identity.rule_id,
+        ...locationsOf(issue).map((location) => location.path)].join(' ').toLocaleLowerCase();
+      return (filters.severity === undefined || filters.severity === 'all' || severity(issue) === filters.severity)
+        && (filters.review === undefined || filters.review === 'all' || reviewOf(issue) === filters.review)
+        && (filters.triage === undefined || filters.triage === 'all'
+            || (typeof window !== 'undefined' && window.TriageStatus
+                && window.TriageStatus.filterKeyOf(issue.triage) === filters.triage))
+        && (filters.rule_id === undefined || filters.rule_id === 'all' || identity.rule_id === filters.rule_id)
+        && (filters.scanner === undefined || filters.scanner === 'all'
+            || identity.scanner === filters.scanner || identity.engine === filters.scanner)
+        && (!search || searchable.includes(search));
+    });
+  }
+
+  function fillFilterSelect(id, values, allLabel) {
+    const select = $(id);
+    if (!select) return;
+    const current = select.value || 'all';
+    const options = [node('option', '', allLabel)];
+    options[0].value = 'all';
+    values.forEach((value) => {
+      const option = node('option', '', value);
+      option.value = value;
+      options.push(option);
+    });
+    select.replaceChildren(...options);
+    select.value = values.includes(current) ? current : 'all';
+  }
+
+  function populateFindingFilters(all) {
+    const options = findingsFilterOptions(all);
+    fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
+    fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
+  }
+
   function renderIssues() {
     const list = $('issues-list');
     const scrollTop = list.scrollTop;
     const focus = document.activeElement;
     const focusKey = focus?.dataset?.focusKey;
-    const severityFilter = state.severity;
-    const reviewFilter = $('review-filter').value;
-    const triageFilter = $('triage-filter').value;
-    const search = $('issue-search').value.trim().toLocaleLowerCase();
     const all = issues();
-    const filtered = all.filter((issue) => {
-      const searchable = [issue.title, issue.id, issue.cwe, issue.category, ...locationsOf(issue).map((location) => location.path)].join(' ').toLocaleLowerCase();
-      const triageKey = window.TriageStatus.filterKeyOf(issue.triage);
-      return (severityFilter === 'all' || severity(issue) === severityFilter)
-        && (reviewFilter === 'all' || reviewOf(issue) === reviewFilter)
-        && (triageFilter === 'all' || triageKey === triageFilter)
-        && (!search || searchable.includes(search));
+    populateFindingFilters(all);
+    const filtered = filteredFindings(all, {
+      severity: state.severity,
+      review: $('review-filter')?.value,
+      triage: $('triage-filter')?.value,
+      rule_id: $('rule-filter')?.value,
+      scanner: $('scanner-filter')?.value,
+      search: $('issue-search')?.value,
     });
     $('issue-count').textContent = String(all.length);
+    $('filtered-count').textContent = String(filtered.length);
     $('results-note').textContent = state.audit ? `显示 ${filtered.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -1372,9 +1437,28 @@
     schedulePills();
     renderIssues();
   });
+  function clearIssueFilters() {
+    state.severity = 'all';
+    $('severity-filters').querySelectorAll('button[data-severity]').forEach((item) => {
+      item.setAttribute('aria-pressed', String(item.dataset.severity === 'all'));
+    });
+    ['issue-search', 'review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'].forEach((id) => {
+      const control = $(id);
+      if (!control) return;
+      if (control.tagName === 'SELECT') control.value = 'all';
+      else control.value = '';
+    });
+    schedulePills();
+    renderIssues();
+    announce('筛选条件已清除。');
+  }
+
   $('issue-search').addEventListener('input', renderIssues);
   $('review-filter').addEventListener('change', renderIssues);
   $('triage-filter').addEventListener('change', renderIssues);
+  $('rule-filter').addEventListener('change', renderIssues);
+  $('scanner-filter').addEventListener('change', renderIssues);
+  $('clear-filters').addEventListener('click', clearIssueFilters);
   $('refresh-tree').addEventListener('click', loadTree);
   $('diag-probe').addEventListener('click', probeDiagnostics);
   $('toggle-tree').addEventListener('click', () => {

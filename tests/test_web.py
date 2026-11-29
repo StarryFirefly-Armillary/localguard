@@ -496,3 +496,50 @@ def test_export_csv_escapes_control_prefixed_formulas_through_api(chat_client):
     rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
     categories = [dict(zip(rows[0], row))['category'] for row in rows[1:]]
     assert categories == ["'\n=cmd", "'\t=cmd", "'\r=cmd"]
+
+
+def test_ui_finding_filters_intersect_and_support_legacy_engine():
+    issues = [
+        {
+            'id': 'a' * 32, 'title': 'SQL injection in order flow', 'severity': 'high',
+            'review': 'unreviewed', 'cwe': 'CWE-89', 'category': 'injection',
+            'rule_id': 'lg.ext.sql-injection', 'scanner': 'semgrep', 'engine': 'semgrep',
+            'locations': [{'path': 'C:/src/中文/订单.py', 'line': 12}],
+        },
+        {
+            'id': 'b' * 32, 'title': 'Hardcoded credential', 'severity': 'low',
+            'review': 'confirmed', 'cwe': 'CWE-798', 'category': 'credential_leak',
+            'evidence': [{'tool': 'gitleaks', 'raw_ref': 'generic-api-key'}],
+            'engine': 'N/A',
+            'locations': [{'path': 'C:/src/other.py', 'line': 3}],
+        },
+    ]
+    result = run_ui(
+        'return {'
+        'combined: filteredFindings(input.issues, input.combined).map((i) => i.id),'
+        'none: filteredFindings(input.issues, {search: "not-found"}).map((i) => i.id),'
+        'cleared: filteredFindings(input.issues, {severity: "all", review: "all", '
+        'triage: "all", rule_id: "all", scanner: "all", search: ""}).map((i) => i.id),'
+        'chinese: filteredFindings(input.issues, {search: "中文"}).map((i) => i.id),'
+        'title: filteredFindings(input.issues, {search: "order flow"}).map((i) => i.id),'
+        'cwe: filteredFindings(input.issues, {search: "CWE-798"}).map((i) => i.id),'
+        'category: filteredFindings(input.issues, {search: "credential_leak"}).map((i) => i.id),'
+        'legacy: filteredFindings(input.issues, {scanner: "N/A"}).map((i) => i.id),'
+        'options: findingsFilterOptions(input.issues)};',
+        {
+            'issues': issues,
+            'combined': {'severity': 'high', 'review': 'unreviewed', 'scanner': 'semgrep',
+                         'rule_id': 'lg.ext.sql-injection', 'search': '订单'},
+        },
+    )
+    assert result['combined'] == ['a' * 32]
+    assert result['none'] == []
+    assert result['cleared'] == ['a' * 32, 'b' * 32]
+    assert result['chinese'] == ['a' * 32]
+    assert result['title'] == ['a' * 32]
+    assert result['cwe'] == ['b' * 32]
+    assert result['category'] == ['b' * 32]
+    assert result['legacy'] == ['b' * 32]
+    assert 'lg.ext.sql-injection' in result['options']['rule_ids']
+    assert 'generic-api-key' in result['options']['rule_ids']
+    assert 'N/A' in result['options']['scanners']
