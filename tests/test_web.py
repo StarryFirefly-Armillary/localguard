@@ -1,8 +1,11 @@
 import asyncio
 import base64
+import csv
+import io
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 from types import SimpleNamespace
 
@@ -12,7 +15,7 @@ from fastapi.testclient import TestClient
 from localguard import diagnostics
 from localguard.config import Config
 from localguard.model import LocalModel, ModelUnavailable
-from localguard.web import create_app
+from localguard.web import CSV_FIELDS, create_app, csv_cell
 
 
 @pytest.fixture(autouse=True)
@@ -395,3 +398,101 @@ def test_diagnostics_view_model_uses_probe_state_not_os_access():
     assert result['elementView']['model'] == '8gb · ok · started=false'
     assert result['elements']['hint']['hidden'] is False
     assert result['elements']['probe']['disabled'] is False
+
+
+def seed_audit(registry, session, target, issues):
+    queued = registry.store.enqueue(session, {'target': str(target)})
+    audit_id = queued['audit_id']
+    payload = {
+        'audit_id': audit_id, 'status': 'completed', 'queue_position': 0,
+        'progress': 100, 'completed_modules': [], 'issues': issues,
+        'warnings': [], 'truncated': False, 'target': str(target),
+        'root': str(target), 'model_tier': 'rules',
+    }
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute('UPDATE jobs SET state=?, result=? WHERE id=?',
+                   ('completed', json.dumps(payload, ensure_ascii=False), audit_id))
+    return audit_id
+
+
+def csv_issue():
+    return {
+        'id': 'a' * 32,
+        'title': 'CSV fixture',
+        'severity': 'high',
+        'category': '=cmd|calc',
+        'cwe': '+CWE-79',
+        'confidence': 0.9,
+        'locations': [{'path': '-C:/中文/路径,含逗号\n第二行.py', 'line': 7, 'snippet_hash': 'b' * 64}],
+        'evidence': [{'tool': 'semgrep', 'raw_ref': '#/results/0', 'rule_id': '@rule'}],
+        'explanation': 'SENSITIVE_SNIPPET_SHOULD_NOT_EXPORT',
+        'remediation': 'token=DO_NOT_EXPORT',
+        'needs_human_review': False,
+        'review': 'confirmed',
+        'triage': {'verdict': 'likely_true', 'reason': 'fixture', 'tier': 'rules'},
+        'engine': 'N/A',
+        'rule_id': '@rule',
+    }
+
+
+def test_export_csv_fields_escaping_and_formula_injection(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [csv_issue()])
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed')
+
+    response = client.get(f'/api/audits/{audit_id}/export.csv')
+    assert response.status_code == 200, response.text
+    assert response.content.startswith(b'\xef\xbb\xbf')
+    assert response.content.split(b'\r\n', 1)[0].startswith(b'\xef\xbb\xbfissue_id,rule_id,scanner')
+    text = response.content.decode('utf-8-sig')
+    rows = list(csv.reader(io.StringIO(text, newline='')))
+    assert rows[0] == list(CSV_FIELDS)
+    assert len(rows) == 2
+    row = dict(zip(rows[0], rows[1]))
+    assert row['issue_id'] == 'a' * 32
+    assert row['rule_id'] == "'@rule"
+    assert row['scanner'] == 'semgrep'
+    assert row['engine'] == 'N/A'
+    assert row['path'] == "'-C:/中文/路径,含逗号\n第二行.py"
+    assert row['line'] == '7'
+    assert row['severity'] == 'high'
+    assert row['category'] == "'=cmd|calc"
+    assert row['cwe'] == "'+CWE-79"
+    assert row['review_status'] == 'confirmed'
+    assert row['triage_verdict'] == 'likely_true'
+    for forbidden in ('SENSITIVE_SNIPPET_SHOULD_NOT_EXPORT', 'token=DO_NOT_EXPORT', '#/results/0'):
+        assert forbidden not in text
+
+
+def test_export_csv_permissions_and_missing_audit(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    foreign = seed_audit(registry, 'another-session', target, [csv_issue()])
+
+    assert client.get(f'/api/audits/{foreign}/export.csv').status_code == 400
+    assert client.get('/api/audits/' + '0' * 32 + '/export.csv').status_code == 400
+
+
+@pytest.mark.parametrize('payload', ['\n=cmd|calc', '\t=cmd|calc', '\r=cmd|calc'])
+def test_csv_cell_escapes_control_prefixed_formulas(payload):
+    assert csv_cell(payload) == "'" + payload
+
+
+def test_export_csv_escapes_control_prefixed_formulas_through_api(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    issues = []
+    for index, payload in enumerate(('\n=cmd', '\t=cmd', '\r=cmd'), 1):
+        issue = csv_issue()
+        issue['id'] = str(index) * 32
+        issue.pop('rule_id', None)
+        issue['category'] = payload
+        issues.append(issue)
+    audit_id = seed_audit(registry, sid, target, issues)
+
+    response = client.get(f'/api/audits/{audit_id}/export.csv')
+    assert response.status_code == 200, response.text
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    categories = [dict(zip(rows[0], row))['category'] for row in rows[1:]]
+    assert categories == ["'\n=cmd", "'\t=cmd", "'\r=cmd"]

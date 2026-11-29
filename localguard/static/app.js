@@ -14,7 +14,7 @@
   const DECISIONS = { confirmed: '已确认', false_positive: '误报', unreviewed: '待复核' };
   const state = {
     ready: false, bootstrapped: false, csrf: '', sessionId: '', mode: 'form',
-    submitting: false, chatBusy: false, imageBusy: false, exporting: false,
+    submitting: false, chatBusy: false, imageBusy: false, exporting: false, exportingCsv: false,
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
@@ -250,6 +250,7 @@
     $('image-file').disabled = state.imageBusy;
     $('remove-image').disabled = state.imageBusy;
     $('export-report').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exporting;
+    $('export-csv').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingCsv;
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
     document.querySelectorAll('.review-button').forEach((button) => {
       button.disabled = !state.ready || !button.dataset.issueId || state.reviewPending.has(button.dataset.issueId);
@@ -1314,6 +1315,33 @@
     finally { state.exporting = false; updateControls(); }
   }
 
+  async function exportCsv() {
+    if (!state.audit?.audit_id || isActive() || state.exportingCsv || !state.ready) return;
+    const auditId = state.audit.audit_id;
+    state.exportingCsv = true;
+    updateControls();
+    alertIn('export-alert', '');
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/export.csv`, { blob: true });
+      if (!result.blob) throw new ApiError('CSV 导出接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      const safeId = String(auditId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+      anchor.download = `localguard-${safeId}.csv`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      announce('CSV 已交给浏览器下载。');
+    } catch (error) {
+      alertIn('export-alert', readable(error), exportCsv, '重试 CSV 导出');
+    } finally {
+      state.exportingCsv = false;
+      updateControls();
+    }
+  }
+
   $('form-tab').addEventListener('click', () => switchMode('form'));
   $('chat-tab').addEventListener('click', () => switchMode('chat'));
   document.querySelector('.mode-tabs').addEventListener('keydown', (event) => {
@@ -1409,6 +1437,7 @@
   $('remove-image').addEventListener('click', clearImage);
   $('analyze-image').addEventListener('click', analyzeImage);
   $('export-report').addEventListener('click', exportReport);
+  $('export-csv').addEventListener('click', exportCsv);
   $('stop-audit').addEventListener('click', stopAudit);
   $('log-pause').addEventListener('click', () => {
     state.logPaused = !state.logPaused;

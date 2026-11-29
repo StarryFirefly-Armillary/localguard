@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 from contextlib import asynccontextmanager
+import csv
+import io
 import json
 from pathlib import Path
 import secrets
@@ -16,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .config import Config
 from . import diagnostics
+from .engine import finding_log_fields
 from .model import ModelUnavailable
 from .registry import ToolRegistry
 from .reporting import export_report
@@ -36,6 +39,16 @@ CHAT_INPUT = Draft202012Validator({
     },
 })
 HISTORY_BUDGET = 16000
+CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
+              'severity', 'category', 'cwe', 'review_status', 'triage_verdict')
+CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
+
+
+def csv_cell(value: object) -> str:
+    text = '' if value is None else str(value)
+    if text and text[0] in CSV_FORMULA_PREFIXES:
+        return "'" + text
+    return text
 
 
 def create_app(config: Config | None = None):
@@ -167,6 +180,32 @@ def create_app(config: Config | None = None):
         result.update(issues=all_issues,truncated=False)
         content,media,extension = export_report(result,format)
         return Response(content,media_type=media,headers={'Content-Disposition':f'attachment; filename="localguard-{audit_id}.{extension}"'})
+
+    @app.get('/api/audits/{audit_id}/export.csv')
+    async def export_csv(audit_id: str, request: Request):
+        result = registry.store.get(audit_id, session(request))
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer, lineterminator='\r\n')
+        writer.writerow(CSV_FIELDS)
+        for issue in result.get('issues', []):
+            identity = finding_log_fields(issue, {})
+            triage = issue.get('triage') if isinstance(issue.get('triage'), dict) else {}
+            writer.writerow([
+                csv_cell(issue.get('id') or identity['issue_id']),
+                csv_cell(issue.get('rule_id') or identity['rule_id'] or 'N/A'),
+                csv_cell(issue.get('scanner') or identity['scanner'] or 'N/A'),
+                csv_cell(issue.get('engine') or identity['engine'] or 'N/A'),
+                csv_cell(identity['path']),
+                csv_cell(identity['line']),
+                csv_cell(issue.get('severity')),
+                csv_cell(issue.get('category')),
+                csv_cell(issue.get('cwe')),
+                csv_cell(issue.get('review') or 'unreviewed'),
+                csv_cell(triage.get('verdict')),
+            ])
+        content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
+        return Response(content, media_type='text/csv',
+                        headers={'Content-Disposition': f'attachment; filename="localguard-{audit_id}.csv"'})
 
     @app.post('/api/chat')
     async def chat(request: Request):
