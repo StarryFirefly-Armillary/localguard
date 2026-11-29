@@ -3,6 +3,7 @@ import base64
 import csv
 import io
 import json
+import logging
 from pathlib import Path
 import shutil
 import sqlite3
@@ -543,3 +544,97 @@ def test_ui_finding_filters_intersect_and_support_legacy_engine():
     assert 'lg.ext.sql-injection' in result['options']['rule_ids']
     assert 'generic-api-key' in result['options']['rule_ids']
     assert 'N/A' in result['options']['scanners']
+
+
+def batch_review_issue(issue_id):
+    return {
+        'id': issue_id, 'title': 'Batch fixture', 'severity': 'high',
+        'category': 'other', 'cwe': 'CWE-1', 'confidence': 0.5,
+        'locations': [{'path': 'C:/src/fixture.py', 'line': 1, 'snippet_hash': 'c' * 64}],
+        'evidence': [{'tool': 'semgrep', 'raw_ref': '#/results/0', 'rule_id': 'lg.fixture'}],
+        'explanation': '', 'remediation': '', 'needs_human_review': False,
+        'review': 'unreviewed',
+    }
+
+
+def test_batch_review_rejects_foreign_audit_and_invalid_decision(chat_client):
+    client, registry, target, _ = chat_client
+    foreign = seed_audit(registry, 'another-session', target, [batch_review_issue('a' * 32)])
+    assert client.post(f'/api/audits/{foreign}/reviews/batch',
+                       json={'issue_ids': ['a' * 32], 'decision': 'confirmed'}).status_code == 400
+    own = seed_audit(registry, client.cookies.get('localguard_session'), target,
+                     [batch_review_issue('a' * 32)])
+    response = client.post(f'/api/audits/{own}/reviews/batch',
+                           json={'issue_ids': ['a' * 32], 'decision': 'maybe'})
+    assert response.status_code == 400
+
+
+def test_batch_review_unknown_issue_and_partial_failure(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target,
+                          [batch_review_issue('a' * 32), batch_review_issue('b' * 32)])
+    endpoint = f'/api/audits/{audit_id}/reviews/batch'
+
+    unknown = client.post(endpoint, json={'issue_ids': ['f' * 32], 'decision': 'confirmed'}).json()
+    assert unknown['ok'] is False
+    assert unknown['failure_count'] == 1
+    assert unknown['results'][0]['status'] == 'unknown_issue'
+    with sqlite3.connect(registry.store.path) as db:
+        assert db.execute('SELECT COUNT(*) FROM reviews WHERE audit_id=?', (audit_id,)).fetchone()[0] == 0
+
+    partial = client.post(endpoint, json={'issue_ids': ['a' * 32, 'f' * 32],
+                                          'decision': 'false_positive'}).json()
+    assert partial['success_count'] == 1
+    assert partial['failure_count'] == 1
+    assert [item['status'] for item in partial['results']] == ['updated', 'unknown_issue']
+    with sqlite3.connect(registry.store.path) as db:
+        rows = db.execute('SELECT issue_id, decision FROM reviews WHERE audit_id=?', (audit_id,)).fetchall()
+    assert rows == [('a' * 32, 'false_positive')]
+
+
+def test_batch_review_reports_duplicates_and_repeated_submission(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [batch_review_issue('a' * 32)])
+    endpoint = f'/api/audits/{audit_id}/reviews/batch'
+
+    duplicate = client.post(endpoint, json={'issue_ids': ['a' * 32, 'a' * 32],
+                                            'decision': 'confirmed'}).json()
+    assert [item['status'] for item in duplicate['results']] == ['updated', 'duplicate']
+    again = client.post(endpoint, json={'issue_ids': ['a' * 32], 'decision': 'confirmed'}).json()
+    assert again['ok'] is True
+    assert again['results'][0]['status'] == 'updated'
+    with sqlite3.connect(registry.store.path) as db:
+        assert db.execute('SELECT COUNT(*) FROM reviews WHERE audit_id=?', (audit_id,)).fetchone()[0] == 1
+
+
+def test_batch_review_hides_exception_details_and_keeps_partial_success(chat_client, monkeypatch, caplog):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target,
+                          [batch_review_issue('a' * 32), batch_review_issue('b' * 32)])
+    original_review = registry.store.review
+    secret_path = 'C:/Users/example-personal/lg-secret-dir/file.py'
+    secret_token = 'SUPER_SECRET_TOKEN_12345'
+
+    def failing_review(audit, session, issue_id, decision):
+        if issue_id == 'a' * 32:
+            raise RuntimeError(f'write failed at {secret_path} token={secret_token} password="hunter2"')
+        return original_review(audit, session, issue_id, decision)
+
+    monkeypatch.setattr(registry.store, 'review', failing_review)
+    with caplog.at_level(logging.WARNING, logger='localguard.web'):
+        response = client.post(f'/api/audits/{audit_id}/reviews/batch',
+                               json={'issue_ids': ['a' * 32, 'b' * 32], 'decision': 'confirmed'})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['success_count'] == 1
+    assert body['failure_count'] == 1
+    assert [item['status'] for item in body['results']] == ['failed', 'updated']
+    assert body['results'][0]['error'] == 'review_update_failed'
+    for forbidden in (secret_path, secret_token, 'hunter2'):
+        assert forbidden not in response.text
+        assert forbidden not in caplog.text
+    assert 'batch_review_failed audit_id=' in caplog.text
+    assert 'issue_id=' + 'a' * 32 in caplog.text

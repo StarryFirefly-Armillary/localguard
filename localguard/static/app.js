@@ -18,7 +18,9 @@
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
-    reviews: new Map(), reviewPending: new Set(), reviewErrors: new Map(), environmentWarnings: [],
+    reviews: new Map(), reviewPending: new Set(), reviewErrors: new Map(),
+    selectedIssues: new Set(), batchReviewing: false, batchDecision: null,
+    environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
     preview: null, previewEpoch: 0, previewBusy: false, fileHashes: new Map(), changedFiles: new Set(),
     history: [], chatEpoch: 0, imageFile: null, imageUrl: '',
@@ -252,6 +254,11 @@
     $('export-report').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exporting;
     $('export-csv').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingCsv;
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
+    const batchReady = state.ready && !isActive() && !state.batchReviewing && state.selectedIssues.size > 0;
+    $('batch-confirm').disabled = !batchReady;
+    $('batch-false-positive').disabled = !batchReady;
+    $('select-all-issues').disabled = !state.ready || isActive() || state.batchReviewing || !state.visibleIssueIds?.length;
+    $('selected-count').textContent = String(state.selectedIssues.size);
     document.querySelectorAll('.review-button').forEach((button) => {
       button.disabled = !state.ready || !button.dataset.issueId || state.reviewPending.has(button.dataset.issueId);
     });
@@ -497,6 +504,8 @@
     state.selectedIssue = '';
     state.expandedIssues.clear();
     state.reviews.clear();
+    state.selectedIssues.clear();
+    state.batchDecision = null;
     state.reviewPending.clear();
     state.reviewErrors.clear();
     state.issueSignature = '';
@@ -811,8 +820,18 @@
       scanner: $('scanner-filter')?.value,
       search: $('issue-search')?.value,
     });
+    const knownIds = new Set(all.map((issue) => issue.id));
+    [...state.selectedIssues].forEach((id) => { if (!knownIds.has(id)) state.selectedIssues.delete(id); });
+    state.visibleIssueIds = filtered.map((issue) => issue.id);
+    const selectAll = $('select-all-issues');
+    if (selectAll) {
+      const selectedVisible = state.visibleIssueIds.filter((id) => state.selectedIssues.has(id)).length;
+      selectAll.checked = state.visibleIssueIds.length > 0 && selectedVisible === state.visibleIssueIds.length;
+      selectAll.indeterminate = selectedVisible > 0 && selectedVisible < state.visibleIssueIds.length;
+    }
     $('issue-count').textContent = String(all.length);
     $('filtered-count').textContent = String(filtered.length);
+    $('selected-count').textContent = String(state.selectedIssues.size);
     $('results-note').textContent = state.audit ? `显示 ${filtered.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -864,7 +883,19 @@
     const decision = reviewOf(issue);
     const card = node('article', `issue-card severity-${level}${state.selectedIssue === id ? ' selected' : ''}${decision === 'false_positive' ? ' false-positive' : ''}`);
     const top = node('div', 'issue-topline');
-    top.append(node('span', `badge severity-${level}`, SEVERITIES[level]), node('span', 'issue-category', CATEGORIES[issue.category] || text(issue.category, '未分类')));
+    const select = node('input', 'issue-select');
+    select.type = 'checkbox';
+    select.checked = state.selectedIssues.has(id);
+    select.disabled = !state.ready || state.batchReviewing || !id;
+    select.setAttribute('aria-label', `选择问题：${text(issue.title, id)}`);
+    select.dataset.focusKey = `select:${id}`;
+    select.addEventListener('change', () => {
+      if (select.checked) state.selectedIssues.add(id);
+      else state.selectedIssues.delete(id);
+      updateControls();
+      renderIssues();
+    });
+    top.append(select, node('span', `badge severity-${level}`, SEVERITIES[level]), node('span', 'issue-category', CATEGORIES[issue.category] || text(issue.category, '未分类')));
     const triage = issue.triage;
     if (triage) {
       const badge = window.TriageStatus.badgeOf(triage);
@@ -959,6 +990,58 @@
       if (state.audit?.audit_id === auditId) state.reviewErrors.set(issueId, `${readable(error)} 可再次点击复核按钮重试。`);
     } finally {
       if (state.audit?.audit_id === auditId) { state.reviewPending.delete(issueId); renderStats(); renderIssues(); }
+    }
+  }
+
+  function showBatchConfirm(decision) {
+    if (!state.ready || !state.audit?.audit_id || isActive() || state.batchReviewing) return;
+    if (!state.selectedIssues.size) { announce('请先选择要复核的问题。'); return; }
+    state.batchDecision = decision;
+    const label = decision === 'confirmed' ? '批量确认' : '批量标记误报';
+    $('batch-confirm-message').textContent = `${label}：将对已选的 ${state.selectedIssues.size} 条问题执行${DECISIONS[decision]}，只更新人工复核状态，不改变扫描结果。确认继续？`;
+    $('batch-confirm-panel').hidden = false;
+    $('batch-confirm-yes').focus();
+    updateControls();
+  }
+
+  function hideBatchConfirm() {
+    state.batchDecision = null;
+    $('batch-confirm-panel').hidden = true;
+    updateControls();
+  }
+
+  async function executeBatchReview() {
+    const decision = state.batchDecision;
+    const auditId = state.audit?.audit_id;
+    if (!decision || !auditId || !state.selectedIssues.size || state.batchReviewing) return;
+    const issueIds = [...state.selectedIssues];
+    hideBatchConfirm();
+    state.batchReviewing = true;
+    alertIn('batch-alert', '');
+    updateControls();
+    renderIssues();
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/reviews/batch`,
+                                   { method: 'POST', body: { issue_ids: issueIds, decision } });
+      if (state.audit?.audit_id !== auditId) return;
+      (result.results || []).forEach((item) => {
+        if (!item || !item.ok) return;
+        state.reviews.set(item.issue_id, decision);
+        state.selectedIssues.delete(item.issue_id);
+      });
+      const failed = Number(result.failure_count || 0);
+      alertIn('batch-alert', failed
+        ? `批量复核完成：成功 ${result.success_count || 0} 条，失败 ${failed} 条。失败项仍保持选中，可查看服务端错误后重试。`
+        : `批量复核完成：成功 ${result.success_count || 0} 条。`);
+      announce(`批量复核完成，成功 ${result.success_count || 0} 条，失败 ${failed} 条。`);
+      renderStats();
+      renderIssues();
+      if (state.ready) pollLogs();
+    } catch (error) {
+      if (state.audit?.audit_id === auditId) alertIn('batch-alert', readable(error));
+    } finally {
+      state.batchReviewing = false;
+      if (state.audit?.audit_id === auditId) { updateControls(); renderIssues(); }
     }
   }
 
@@ -1459,6 +1542,19 @@
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
+  $('select-all-issues').addEventListener('change', (event) => {
+    if (!state.visibleIssueIds?.length) return;
+    state.visibleIssueIds.forEach((id) => {
+      if (event.target.checked) state.selectedIssues.add(id);
+      else state.selectedIssues.delete(id);
+    });
+    updateControls();
+    renderIssues();
+  });
+  $('batch-confirm').addEventListener('click', () => showBatchConfirm('confirmed'));
+  $('batch-false-positive').addEventListener('click', () => showBatchConfirm('false_positive'));
+  $('batch-confirm-yes').addEventListener('click', executeBatchReview);
+  $('batch-confirm-no').addEventListener('click', hideBatchConfirm);
   $('refresh-tree').addEventListener('click', loadTree);
   $('diag-probe').addEventListener('click', probeDiagnostics);
   $('toggle-tree').addEventListener('click', () => {

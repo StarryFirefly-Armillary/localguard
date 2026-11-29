@@ -5,7 +5,9 @@ from contextlib import asynccontextmanager
 import csv
 import io
 import json
+import logging
 from pathlib import Path
+import re
 import secrets
 import uuid
 from urllib.parse import urlsplit
@@ -23,6 +25,20 @@ from .model import ModelUnavailable
 from .registry import ToolRegistry
 from .reporting import export_report
 from .schemas import TOOLS
+
+
+logger = logging.getLogger(__name__)
+
+
+def safe_exception_detail(exc: BaseException) -> str:
+    """Redact paths, secrets and quoted source-like text before logging."""
+    text = str(exc)
+    text = re.sub(r'(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]+', r'\1[REDACTED]', text)
+    text = re.sub(r'(?i)\b(token|secret|password|api[_-]?key)\b\s*[:=]\s*["\']?[^"\'\s,;]+',
+                  r'\1=[REDACTED]', text)
+    text = re.sub(r'[A-Za-z]:[\\/][^\s"\']+|/(?!\s)[^\s"\']+', '[PATH]', text)
+    text = re.sub(r'["\'][^"\']{1,200}["\']', '[REDACTED]', text)
+    return text[:300] or type(exc).__name__
 
 
 CHAT_INPUT = Draft202012Validator({
@@ -147,6 +163,47 @@ def create_app(config: Config | None = None):
         data = await request.json()
         registry.store.review(data['audit_id'],session(request),data['issue_id'],data['decision'])
         return {'ok':True}
+
+    @app.post('/api/audits/{audit_id}/reviews/batch')
+    async def batch_review(audit_id: str, request: Request):
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError('Request body must be an object')
+        issue_ids = data.get('issue_ids')
+        decision = data.get('decision')
+        if decision not in ('confirmed', 'false_positive'):
+            raise ValueError('decision must be confirmed or false_positive')
+        if not isinstance(issue_ids, list) or not issue_ids or len(issue_ids) > 500 \
+                or any(not isinstance(item, str) or not item for item in issue_ids):
+            raise ValueError('issue_ids must be a non-empty list of at most 500 issue ids')
+        sid = session(request)
+        result = registry.store.get(audit_id, sid)
+        known = {issue.get('id') for issue in result.get('issues', []) if isinstance(issue, dict)}
+        seen = set()
+        outcomes = []
+        for issue_id in issue_ids:
+            if issue_id in seen:
+                outcome = {'issue_id': issue_id, 'ok': False, 'status': 'duplicate',
+                           'error': 'issue_id appears more than once in this request'}
+            elif issue_id not in known:
+                outcome = {'issue_id': issue_id, 'ok': False, 'status': 'unknown_issue',
+                           'error': 'issue_id does not belong to this audit'}
+            else:
+                try:
+                    registry.store.review(audit_id, sid, issue_id, decision)
+                    outcome = {'issue_id': issue_id, 'ok': True, 'status': 'updated', 'error': None}
+                except Exception as exc:
+                    logger.warning('batch_review_failed audit_id=%s issue_id=%s error=%s detail=%s',
+                                   audit_id, issue_id, type(exc).__name__, safe_exception_detail(exc))
+                    outcome = {'issue_id': issue_id, 'ok': False, 'status': 'failed',
+                               'error': 'review_update_failed',
+                               'message': '复核状态更新失败，请稍后重试'}
+            seen.add(issue_id)
+            outcomes.append(outcome)
+        succeeded = sum(1 for item in outcomes if item['ok'])
+        return {'ok': succeeded == len(outcomes), 'decision': decision,
+                'success_count': succeeded, 'failure_count': len(outcomes) - succeeded,
+                'results': outcomes}
 
     @app.get('/api/feedback-stats')
     async def feedback_stats(request: Request):
