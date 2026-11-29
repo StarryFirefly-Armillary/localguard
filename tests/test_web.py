@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from localguard import diagnostics
 from localguard.config import Config
 from localguard.model import LocalModel, ModelUnavailable
-from localguard.web import CSV_FIELDS, create_app, csv_cell
+from localguard.web import COMPARISON_CSV_FIELDS, CSV_FIELDS, create_app, csv_cell
 
 
 @pytest.fixture(autouse=True)
@@ -882,3 +882,72 @@ def test_ui_compare_helpers():
     assert result['line'] == 'a · lg.rule · semgrep · src/a.py:7 · high · unreviewed'
     assert result['added'] == 1
     assert result['removed'] == 0
+
+
+def compare_export_issue(issue_id, rule_id=None, path=None, severity=None):
+    issue = compare_issue(issue_id)
+    if rule_id is not None:
+        issue['evidence'][0]['rule_id'] = rule_id
+    if path is not None:
+        issue['locations'][0]['path'] = path
+    if severity is not None:
+        issue['severity'] = severity
+    return issue
+
+
+def test_compare_export_csv_merges_groups_with_safe_fields(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    tricky_path = '+C:/src/中文,新/订单\n详情.py'
+    base = seed_audit(registry, sid, target,
+                      [compare_export_issue('a' * 32), compare_export_issue('b' * 32)])
+    current = seed_audit(registry, sid, target, [
+        compare_export_issue('b' * 32),
+        compare_export_issue('c' * 32, '=cmd|rule', tricky_path, '@sev'),
+    ])
+
+    response = client.get('/api/audits/compare/export', params={'base': base, 'current': current})
+    assert response.status_code == 200
+    raw = response.content
+    assert raw.startswith(b'\xef\xbb\xbf')
+    assert b'\r\n' in raw
+    rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+    assert rows[0] == list(COMPARISON_CSV_FIELDS)
+    assert len(rows) == 4
+    assert [row[0] for row in rows[1:]] == ['added', 'removed', 'unchanged']
+    added = rows[1]
+    assert added[1] == 'c' * 32
+    assert added[2] == "'=cmd|rule"
+    assert added[4] == "'" + tricky_path
+    assert '中文' in added[4] and ',' in added[4] and '\n' in added[4]
+    assert added[6] == "'@sev"
+    for forbidden in ('SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT', 'SECRET_TOKEN_DO_NOT_EXPORT',
+                      'RAW_SCANNER_PAYLOAD_SECRET'):
+        assert forbidden not in response.text
+
+
+def test_compare_export_csv_rejects_bad_inputs(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target, [compare_issue('a' * 32)])
+    other_target = seed_audit(registry, sid, str(Path(target) / 'other'),
+                              [compare_issue('a' * 32)])
+    foreign = seed_audit(registry, 'other-session', target, [compare_issue('a' * 32)])
+    endpoint = '/api/audits/compare/export'
+
+    unauthorized = client.get(endpoint, params={'base': base, 'current': foreign})
+    assert unauthorized.status_code == 400
+    assert 'Unknown audit_id for this session' in unauthorized.json()['error']
+
+    different_target = client.get(endpoint, params={'base': base, 'current': other_target})
+    assert different_target.status_code == 400
+    assert 'different targets' in different_target.json()['error']
+
+    duplicate = client.get(endpoint, params={'base': base, 'current': base})
+    assert duplicate.status_code == 400
+    assert 'must differ' in duplicate.json()['error']
+
+
+def test_ui_compare_export_filename():
+    result = run_ui("return compareExportFilename('abc-123/456', '中文current');")
+    assert result == 'localguard-compare-abc-123_-__curren.csv'

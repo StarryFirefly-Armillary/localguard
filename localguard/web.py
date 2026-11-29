@@ -71,6 +71,8 @@ REVIEW_NOTE_MAX = 1000
 CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
               'severity', 'category', 'cwe', 'review_status', 'triage_verdict', 'review_note',
               'reviewed_at', 'reviewer')
+COMPARISON_CSV_FIELDS = ('group', 'issue_id', 'rule_id', 'scanner', 'path', 'line',
+                         'severity', 'review_status')
 CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
 
 
@@ -229,6 +231,36 @@ def create_app(config: Config | None = None):
         # Advisory quality metrics from past human reviews. No findings are
         # suppressed by these numbers; they only inform the user.
         return registry.store.triage_accuracy()
+
+    @app.get('/api/audits/compare/export')
+    async def compare_export(request: Request, base: str = '', current: str = ''):
+        base = str(base or '').strip()
+        current = str(current or '').strip()
+        if not base or not current:
+            raise ValueError('base and current audit ids are required')
+        sid = session(request)
+        base_result = registry.store.get(base, sid)
+        current_result = registry.store.get(current, sid)
+        comparison = compare_audit_results(base_result, current_result)
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer, lineterminator='\r\n')
+        writer.writerow(COMPARISON_CSV_FIELDS)
+        for group in ('added', 'removed', 'unchanged'):
+            for item in comparison[group]['issues']:
+                writer.writerow([
+                    csv_cell(group),
+                    csv_cell(item.get('issue_id')),
+                    csv_cell(item.get('rule_id')),
+                    csv_cell(item.get('scanner')),
+                    csv_cell(item.get('path')),
+                    csv_cell(item.get('line')),
+                    csv_cell(item.get('severity')),
+                    csv_cell(item.get('review_status')),
+                ])
+        content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
+        return Response(content, media_type='text/csv', headers={
+            'Content-Disposition': f'attachment; filename="localguard-compare-{base[:8]}-{current[:8]}.csv"'
+        })
 
     @app.get('/api/audits/compare')
     async def compare_audits(request: Request, base: str = '', current: str = ''):

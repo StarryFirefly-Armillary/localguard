@@ -22,6 +22,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
+    exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
     preview: null, previewEpoch: 0, previewBusy: false, fileHashes: new Map(), changedFiles: new Set(),
@@ -560,6 +561,37 @@
     }
   }
 
+  async function exportComparisonCsv() {
+    if (!state.ready || state.exportingCompareCsv || state.comparing) return;
+    const base = text($('compare-base')?.value);
+    const current = text($('compare-current')?.value);
+    if (!base || !current) { alertIn('compare-alert', '请选择基准审计和当前审计。'); return; }
+    if (base === current) { alertIn('compare-alert', '基准审计与当前审计不能相同。'); return; }
+    state.exportingCompareCsv = true;
+    $('compare-export').disabled = true;
+    alertIn('compare-alert', '');
+    try {
+      const result = await request(`/api/audits/compare/export?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`,
+                                   { blob: true });
+      if (!result.blob) throw new ApiError('对比 CSV 接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      anchor.download = compareExportFilename(base, current);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      alertIn('compare-alert', '对比 CSV 已交给浏览器下载。');
+      announce('对比 CSV 已开始下载。');
+    } catch (error) {
+      alertIn('compare-alert', readable(error), exportComparisonCsv, '重试对比 CSV 导出');
+    } finally {
+      state.exportingCompareCsv = false;
+      $('compare-export').disabled = false;
+    }
+  }
+
   function adoptAudit(data, args = null) {
     stopPolling();
     state.audit = { issues: [], warnings: [], completed_modules: [], status: 'queued', ...data };
@@ -735,6 +767,10 @@
   function compareItems(result, group) {
     const values = result?.[group]?.issues;
     return Array.isArray(values) ? values : [];
+  }
+  function compareExportFilename(base, current) {
+    const safe = (value) => text(value, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'audit';
+    return `localguard-compare-${safe(base)}-${safe(current)}.csv`;
   }
 
   function moduleItems() {
@@ -1693,6 +1729,7 @@
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
   $('compare-run').addEventListener('click', runAuditComparison);
+  $('compare-export').addEventListener('click', exportComparisonCsv);
   $('compare-summary').addEventListener('click', (event) => {
     const button = event.target.closest('[data-compare-group]');
     if (!button || !state.comparison) return;
