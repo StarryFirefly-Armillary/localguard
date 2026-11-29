@@ -75,6 +75,20 @@ python -m localguard --config localguard.example.json mcp
 
 环境自检（不修改任何东西）：`python -m localguard --config localguard.example.json doctor`
 
+### 环境诊断与可写工作库
+
+当配置中的 `data_dir` 被系统保护或不可写时，LocalGuard 不会静默回退到生产库。用只读诊断确认环境，必要时用 `--data-dir` 指定系统临时工作库：
+
+```powershell
+python -m localguard --config <config> doctor --json
+python -m localguard doctor --config <config> --probe-write
+python -m localguard --config <config> audit <target> --data-dir <temp-work-dir> --scanners patterns --no-dependencies --model-tier rules
+python -m localguard --config <config> ui --port 8765 --data-dir <temp-work-dir>
+python -m localguard --config <config> mcp --data-dir <temp-work-dir>
+```
+
+`doctor --json` 始终返回 `write_status=unknown`，只有显式写探针才会给出 `verified_writable` / `verified_unwritable`。`integrity_check` 仅覆盖基础数据库文件，不覆盖未 checkpoint 的 WAL。MCP 的 `doctor` 工具是只读工具，不执行写探针、不启动模型。完整说明见 [docs/operations.md](docs/operations.md)。
+
 ### 作为 MCP 客户端配置
 
 `mcp-client.example.json` 示例：
@@ -90,7 +104,7 @@ python -m localguard --config localguard.example.json mcp
 }
 ```
 
-`tools/list` 暴露 11 个工具：`view_file`、`list_tree`、`get_ast`、`run_scanner`、`git_diff`、`audit_repository`、`get_audit_status`、`cancel_audit`、`list_audits`、`analyze_image`、`clone_repository`（内部 `rank_and_report` 不暴露）。`cancel_audit` 停止正在运行/排队的任务（会终止扫描子进程），`list_audits` 列出本会话最近任务供页面刷新后恢复。`clone_repository` 是唯一联网工具，仅拉取白名单 HTTPS 仓库到本地；审查本身始终离线。自带 UI 调用时需在弹窗中显式确认；MCP 客户端调用不做交互确认，而是受 host 白名单、禁凭据/端口、禁 submodule/hook、`--depth 2` 与目标目录隔离约束——自动化编排依赖这一非交互行为。描述中包含功能边界、参数示例、返回结构与限制，输入在 schema 层用 enum / pattern 约束，输出遵循严格 schema。
+`tools/list` 暴露 12 个工具：`view_file`、`list_tree`、`get_ast`、`run_scanner`、`git_diff`、`audit_repository`、`get_audit_status`、`cancel_audit`、`list_audits`、`doctor`、`analyze_image`、`clone_repository`（内部 `rank_and_report` 不暴露）。`cancel_audit` 停止正在运行/排队的任务（会终止扫描子进程），`list_audits` 列出本会话最近任务供页面刷新后恢复。`clone_repository` 是唯一联网工具，仅拉取白名单 HTTPS 仓库到本地；审查本身始终离线。自带 UI 调用时需在弹窗中显式确认；MCP 客户端调用不做交互确认，而是受 host 白名单、禁凭据/端口、禁 submodule/hook、`--depth 2` 与目标目录隔离约束——自动化编排依赖这一非交互行为。描述中包含功能边界、参数示例、返回结构与限制，输入在 schema 层用 enum / pattern 约束，输出遵循严格 schema。
 
 典型调用流程：
 
