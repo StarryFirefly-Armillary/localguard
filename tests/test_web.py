@@ -430,6 +430,7 @@ def csv_issue():
         'remediation': 'token=DO_NOT_EXPORT',
         'needs_human_review': False,
         'review': 'confirmed',
+        'review_note': '=cmd|note',
         'triage': {'verdict': 'likely_true', 'reason': 'fixture', 'tier': 'rules'},
         'engine': 'N/A',
         'rule_id': '@rule',
@@ -440,7 +441,7 @@ def test_export_csv_fields_escaping_and_formula_injection(chat_client):
     client, registry, target, _ = chat_client
     sid = client.cookies.get('localguard_session')
     audit_id = seed_audit(registry, sid, target, [csv_issue()])
-    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed')
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed', '=cmd|note')
 
     response = client.get(f'/api/audits/{audit_id}/export.csv')
     assert response.status_code == 200, response.text
@@ -462,6 +463,7 @@ def test_export_csv_fields_escaping_and_formula_injection(chat_client):
     assert row['cwe'] == "'+CWE-79"
     assert row['review_status'] == 'confirmed'
     assert row['triage_verdict'] == 'likely_true'
+    assert row['review_note'] == "'=cmd|note"
     for forbidden in ('SENSITIVE_SNIPPET_SHOULD_NOT_EXPORT', 'token=DO_NOT_EXPORT', '#/results/0'):
         assert forbidden not in text
 
@@ -618,10 +620,10 @@ def test_batch_review_hides_exception_details_and_keeps_partial_success(chat_cli
     secret_path = 'C:/Users/example-personal/lg-secret-dir/file.py'
     secret_token = 'SUPER_SECRET_TOKEN_12345'
 
-    def failing_review(audit, session, issue_id, decision):
+    def failing_review(audit, session, issue_id, decision, review_note=''):
         if issue_id == 'a' * 32:
             raise RuntimeError(f'write failed at {secret_path} token={secret_token} password="hunter2"')
-        return original_review(audit, session, issue_id, decision)
+        return original_review(audit, session, issue_id, decision, review_note)
 
     monkeypatch.setattr(registry.store, 'review', failing_review)
     with caplog.at_level(logging.WARNING, logger='localguard.web'):
@@ -638,3 +640,88 @@ def test_batch_review_hides_exception_details_and_keeps_partial_success(chat_cli
         assert forbidden not in caplog.text
     assert 'batch_review_failed audit_id=' in caplog.text
     assert 'issue_id=' + 'a' * 32 in caplog.text
+
+
+def test_review_note_validation_and_storage(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [batch_review_issue('a' * 32)])
+
+    empty = client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                             'decision': 'confirmed'})
+    assert empty.status_code == 200
+    assert registry.store.get(audit_id, sid)['issues'][0]['review_note'] == ''
+
+    script = '<script>alert(1)</script> 备注'
+    saved = client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                             'decision': 'confirmed', 'review_note': script})
+    assert saved.status_code == 200
+    assert registry.store.get(audit_id, sid)['issues'][0]['review_note'] == script
+
+    assert client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                            'decision': 'confirmed', 'review_note': 123}).status_code == 400
+    assert client.post('/api/review', json={'audit_id': audit_id, 'issue_id': 'a' * 32,
+                                            'decision': 'confirmed', 'review_note': 'x' * 1001}).status_code == 400
+
+
+def test_batch_review_note_validation_and_storage(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target,
+                          [batch_review_issue('a' * 32), batch_review_issue('b' * 32)])
+    endpoint = f'/api/audits/{audit_id}/reviews/batch'
+    assert client.post(endpoint, json={'issue_ids': ['a' * 32], 'decision': 'confirmed',
+                                       'review_note': None}).status_code == 400
+
+    response = client.post(endpoint, json={'issue_ids': ['a' * 32, 'b' * 32],
+                                           'decision': 'false_positive', 'review_note': '共同备注'})
+    assert response.status_code == 200
+    assert response.json()['success_count'] == 2
+    notes = [issue['review_note'] for issue in registry.store.get(audit_id, sid)['issues']]
+    assert notes == ['共同备注', '共同备注']
+
+
+def test_ui_review_note_helper():
+    result = run_ui(
+        'state.reviewNotes.set("a".repeat(32), "<script>alert(1)</script>");'
+        'return {saved: reviewNoteOf({id:"a".repeat(32), review_note:"旧备注"}),'
+        'empty: reviewNoteOf({id:"b".repeat(32), review_note:""}),'
+        'legacy: reviewNoteOf({id:"c".repeat(32)})};'
+    )
+    assert result['saved'] == '<script>alert(1)</script>'
+    assert result['empty'] == ''
+    assert result['legacy'] == ''
+
+
+def test_ui_batch_note_snapshot_reset_and_partial_failure_message():
+    result = run_ui('''
+      state.batchNote = '第一批备注';
+      state.selectedIssues = new Set(['a', 'b']);
+      const requestNote = state.batchNote;
+      const first = applyBatchReviewResult({success_count: 2, failure_count: 0, results: [
+        {issue_id: 'a', ok: true}, {issue_id: 'b', ok: true}
+      ]}, 'confirmed', requestNote);
+      resetBatchNote();
+      state.selectedIssues = new Set(['c', 'd']);
+      const secondNote = state.batchNote;
+      const partial = applyBatchReviewResult({success_count: 1, failure_count: 1, results: [
+        {issue_id: 'c', ok: true}, {issue_id: 'd', ok: false, error: 'review_update_failed'}
+      ]}, 'false_positive', secondNote);
+      return {
+        requestNote,
+        firstNotes: [state.reviewNotes.get('a'), state.reviewNotes.get('b')],
+        firstMessage: first.message,
+        secondNote,
+        secondNotes: [state.reviewNotes.get('c'), state.reviewNotes.has('d')],
+        selected: [...state.selectedIssues],
+        partialMessage: partial.message
+      };
+    ''')
+    assert result['requestNote'] == '第一批备注'
+    assert result['firstNotes'] == ['第一批备注', '第一批备注']
+    assert result['firstMessage'] == '批量复核完成：成功 2 条。'
+    assert result['secondNote'] == ''
+    assert result['secondNotes'] == ['', False]
+    assert result['selected'] == ['d']
+    assert '成功 1 条，失败 1 条' in result['partialMessage']
+    assert '失败项仍保持选中，但备注已清空，重试需重新填写' in result['partialMessage']

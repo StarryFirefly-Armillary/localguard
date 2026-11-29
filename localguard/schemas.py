@@ -55,6 +55,7 @@ ISSUE = obj({
     'locations': {**array(LOCATION), 'minItems': 1}, 'evidence': {**array(EVIDENCE), 'minItems': 1},
     'explanation': string(), 'remediation': string(), 'needs_human_review': BOOL,
     'review': string(enum=['unreviewed', 'confirmed', 'false_positive']),
+    'review_note': string(),
     # triage_status/confidence optional for backward compatibility with legacy
     # audits (they only carry verdict/confidence/reason/tier). New records from
     # the engine ALWAYS write triage_status; abstained has confidence=null.

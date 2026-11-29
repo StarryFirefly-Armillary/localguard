@@ -30,6 +30,17 @@ from .schemas import TOOLS
 logger = logging.getLogger(__name__)
 
 
+def review_note_from(data: dict) -> str:
+    if 'review_note' not in data:
+        return ''
+    note = data['review_note']
+    if not isinstance(note, str):
+        raise ValueError('review_note must be a string')
+    if len(note) > REVIEW_NOTE_MAX:
+        raise ValueError(f'review_note must be at most {REVIEW_NOTE_MAX} characters')
+    return note
+
+
 def safe_exception_detail(exc: BaseException) -> str:
     """Redact paths, secrets and quoted source-like text before logging."""
     text = str(exc)
@@ -55,8 +66,9 @@ CHAT_INPUT = Draft202012Validator({
     },
 })
 HISTORY_BUDGET = 16000
+REVIEW_NOTE_MAX = 1000
 CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
-              'severity', 'category', 'cwe', 'review_status', 'triage_verdict')
+              'severity', 'category', 'cwe', 'review_status', 'triage_verdict', 'review_note')
 CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
 
 
@@ -161,7 +173,11 @@ def create_app(config: Config | None = None):
     @app.post('/api/review')
     async def review(request: Request):
         data = await request.json()
-        registry.store.review(data['audit_id'],session(request),data['issue_id'],data['decision'])
+        if not isinstance(data, dict):
+            raise ValueError('Request body must be an object')
+        note = review_note_from(data)
+        registry.store.review(data['audit_id'], session(request), data['issue_id'],
+                              data['decision'], note)
         return {'ok':True}
 
     @app.post('/api/audits/{audit_id}/reviews/batch')
@@ -173,6 +189,7 @@ def create_app(config: Config | None = None):
         decision = data.get('decision')
         if decision not in ('confirmed', 'false_positive'):
             raise ValueError('decision must be confirmed or false_positive')
+        note = review_note_from(data)
         if not isinstance(issue_ids, list) or not issue_ids or len(issue_ids) > 500 \
                 or any(not isinstance(item, str) or not item for item in issue_ids):
             raise ValueError('issue_ids must be a non-empty list of at most 500 issue ids')
@@ -190,7 +207,7 @@ def create_app(config: Config | None = None):
                            'error': 'issue_id does not belong to this audit'}
             else:
                 try:
-                    registry.store.review(audit_id, sid, issue_id, decision)
+                    registry.store.review(audit_id, sid, issue_id, decision, note)
                     outcome = {'issue_id': issue_id, 'ok': True, 'status': 'updated', 'error': None}
                 except Exception as exc:
                     logger.warning('batch_review_failed audit_id=%s issue_id=%s error=%s detail=%s',
@@ -259,6 +276,7 @@ def create_app(config: Config | None = None):
                 csv_cell(issue.get('cwe')),
                 csv_cell(issue.get('review') or 'unreviewed'),
                 csv_cell(triage.get('verdict')),
+                csv_cell(issue.get('review_note')),
             ])
         content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
         return Response(content, media_type='text/csv',

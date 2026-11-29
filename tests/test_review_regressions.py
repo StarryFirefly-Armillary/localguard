@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import sqlite3
 from types import SimpleNamespace
 
 from mcp.types import CallToolResult,TextContent
@@ -10,6 +11,7 @@ from localguard.paths import BoundaryError,PathPolicy
 from localguard.registry import ToolRegistry
 from localguard.reporting import from_finding
 from localguard.serialization import tool_text
+from localguard.storage import Store
 
 
 def make_registry(tmp_path):
@@ -117,3 +119,24 @@ async def test_warning_truncation_preserves_issue_progress(tmp_path):
     assert result['data']['total_issues']==1
     assert 'next_offset' not in result['data']
     assert result['data']['truncated']
+
+
+def test_store_migrates_legacy_review_note_column(tmp_path):
+    directory = tmp_path / 'legacy-state'
+    directory.mkdir()
+    with sqlite3.connect(directory / 'state.sqlite3') as db:
+        db.execute('CREATE TABLE reviews(audit_id TEXT, issue_id TEXT, decision TEXT, '
+                   'PRIMARY KEY(audit_id,issue_id))')
+        db.execute("INSERT INTO reviews VALUES('old','" + 'a' * 32 + "','confirmed')")
+
+    store = Store(directory)
+    with sqlite3.connect(store.path) as db:
+        columns = {row[1] for row in db.execute('PRAGMA table_info(reviews)')}
+        assert 'review_note' in columns
+        assert db.execute("SELECT review_note FROM reviews WHERE audit_id='old'").fetchone()[0] == ''
+
+    fresh_dir = tmp_path / 'fresh-state'
+    fresh_dir.mkdir()
+    fresh = Store(fresh_dir)
+    with sqlite3.connect(fresh.path) as db:
+        assert 'review_note' in {row[1] for row in db.execute('PRAGMA table_info(reviews)')}

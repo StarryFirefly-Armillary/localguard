@@ -33,7 +33,7 @@ class Store:
                 CREATE TABLE IF NOT EXISTS reads(session TEXT, path TEXT, hash TEXT, start INTEGER, end INTEGER, PRIMARY KEY(session,path));
                 CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY, time REAL, payload TEXT);
                 CREATE TABLE IF NOT EXISTS resource(name TEXT PRIMARY KEY, owner TEXT, pid INTEGER, started REAL);
-                CREATE TABLE IF NOT EXISTS reviews(audit_id TEXT, issue_id TEXT, decision TEXT, PRIMARY KEY(audit_id,issue_id));
+                CREATE TABLE IF NOT EXISTS reviews(audit_id TEXT, issue_id TEXT, decision TEXT, review_note TEXT NOT NULL DEFAULT '', PRIMARY KEY(audit_id,issue_id));
                 CREATE TABLE IF NOT EXISTS scan_cache(key TEXT PRIMARY KEY, created REAL, payload TEXT);
             ''')
             if 'configuration' not in {row['name'] for row in db.execute('PRAGMA table_info(jobs)')}:
@@ -48,6 +48,8 @@ class Store:
                 db.execute("ALTER TABLE reviews ADD COLUMN rule_id TEXT NOT NULL DEFAULT ''")
             if 'model_verdict' not in review_cols:
                 db.execute("ALTER TABLE reviews ADD COLUMN model_verdict TEXT NOT NULL DEFAULT ''")
+            if 'review_note' not in review_cols:
+                db.execute("ALTER TABLE reviews ADD COLUMN review_note TEXT NOT NULL DEFAULT ''")
 
     @contextmanager
     def connect(self):
@@ -239,7 +241,8 @@ class Store:
             result = json.loads(row['result'])
             result['status'] = row['state']
             result['queue_position'] = db.execute("SELECT count(*) FROM jobs WHERE state IN ('queued','running') AND created<=?",(row['created'],)).fetchone()[0] if row['state']=='queued' else 0
-            decisions = {r['issue_id']:r['decision'] for r in db.execute('SELECT * FROM reviews WHERE audit_id=?',(audit_id,))}
+            decisions = {r['issue_id']: {'decision': r['decision'], 'note': r['review_note'] or ''}
+                         for r in db.execute('SELECT * FROM reviews WHERE audit_id=?',(audit_id,))}
             # Historical feedback per rule, shown as advisory context only —
             # never used to auto-suppress a finding.
             rule_stats = {}
@@ -249,7 +252,9 @@ class Store:
                 entry = rule_stats.setdefault(row['rule_id'], {'confirmed': 0, 'false_positive': 0})
                 entry[row['decision']] = row['n']
             for issue in result['issues']:
-                issue['review'] = decisions.get(issue['id'],'unreviewed')
+                decision = decisions.get(issue['id'], {'decision': 'unreviewed', 'note': ''})
+                issue['review'] = decision['decision']
+                issue['review_note'] = decision['note']
                 ref = ''
                 for evidence in issue.get('evidence', []):
                     if isinstance(evidence, dict) and isinstance(evidence.get('raw_ref'), str):
@@ -296,7 +301,7 @@ class Store:
             })
         return audits
 
-    def review(self, audit_id, session, issue_id, decision):
+    def review(self, audit_id, session, issue_id, decision, review_note=''):
         result = self.get(audit_id,session)
         if decision not in ('confirmed','false_positive','unreviewed'):
             raise ValueError('Invalid review decision')
@@ -324,8 +329,9 @@ class Store:
         first = locations[0] if locations and isinstance(locations[0], dict) else {}
         verdict = (triage.get('verdict') or '') if triage else ''
         with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict) '
-                       'VALUES(?,?,?,?,?)', (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict))
+            db.execute('INSERT OR REPLACE INTO reviews(audit_id,issue_id,decision,rule_id,model_verdict,review_note) '
+                       'VALUES(?,?,?,?,?,?)',
+                       (audit_id, issue_id, decision, str(rule_id or '')[:200], verdict, review_note or ''))
         self.log(event='human_review',audit_id=audit_id,issue_id=issue_id,decision=decision,
                  session=session, overruled_model=overridden,
                  rule_id=rule_id, model_verdict=verdict or None,

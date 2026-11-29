@@ -18,8 +18,9 @@
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
-    reviews: new Map(), reviewPending: new Set(), reviewErrors: new Map(),
-    selectedIssues: new Set(), batchReviewing: false, batchDecision: null,
+    reviews: new Map(), reviewNotes: new Map(), noteDrafts: new Map(),
+    reviewPending: new Set(), reviewErrors: new Map(),
+    selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
     preview: null, previewEpoch: 0, previewBusy: false, fileHashes: new Map(), changedFiles: new Set(),
@@ -504,8 +505,11 @@
     state.selectedIssue = '';
     state.expandedIssues.clear();
     state.reviews.clear();
+    state.reviewNotes.clear();
+    state.noteDrafts.clear();
     state.selectedIssues.clear();
     state.batchDecision = null;
+    state.batchNote = '';
     state.reviewPending.clear();
     state.reviewErrors.clear();
     state.issueSignature = '';
@@ -644,6 +648,11 @@
   function reviewOf(issue) {
     const value = state.reviews.get(String(issue.id)) || issue.review_status || issue.review_decision || issue.review?.decision || issue.review || issue.decision;
     return Object.hasOwn(DECISIONS, value) ? value : 'unreviewed';
+  }
+  function reviewNoteOf(issue) {
+    const id = String(issue?.id || '');
+    if (state.reviewNotes.has(id)) return state.reviewNotes.get(id);
+    return text(issue?.review_note, '');
   }
 
   function moduleItems() {
@@ -968,22 +977,45 @@
       actions.append(button);
     });
     review.append(actions);
+    const savedNote = reviewNoteOf(issue);
+    const noteBox = node('div', 'review-note-editor');
+    const noteLabel = node('label', '', '复核备注');
+    noteLabel.htmlFor = `review-note-${id}`;
+    const noteDisplay = node('p', 'review-note-display', text(savedNote, '无备注'));
+    const noteInput = node('textarea', 'review-note-input');
+    noteInput.id = noteLabel.htmlFor;
+    noteInput.rows = 2;
+    noteInput.maxLength = 1000;
+    noteInput.value = state.noteDrafts.has(id) ? state.noteDrafts.get(id) : savedNote;
+    noteInput.placeholder = '记录复核依据，按纯文本保存';
+    noteInput.disabled = !state.ready || !id || state.reviewPending.has(id);
+    noteInput.addEventListener('input', () => state.noteDrafts.set(id, noteInput.value));
+    const noteSave = node('button', 'button secondary', '保存备注');
+    noteSave.type = 'button';
+    noteSave.disabled = noteInput.disabled;
+    noteSave.addEventListener('click', () => reviewIssue(id, decision, noteInput.value));
+    noteBox.append(noteLabel, noteDisplay, noteInput, noteSave);
+    review.append(noteBox);
     if (state.reviewPending.has(id)) review.append(node('p', 'review-error', '正在保存复核状态…'));
     if (state.reviewErrors.has(id)) { const error = node('p', 'review-error', state.reviewErrors.get(id)); error.setAttribute('role', 'alert'); review.append(error); }
     card.append(review);
     return card;
   }
 
-  async function reviewIssue(issueId, decision) {
+  async function reviewIssue(issueId, decision, reviewNote = '') {
     if (!state.ready || !state.audit?.audit_id || state.reviewPending.has(issueId)) return;
     const auditId = state.audit.audit_id;
     state.reviewPending.add(issueId);
     state.reviewErrors.delete(issueId);
     renderIssues();
     try {
-      await request('/api/review', { method: 'POST', body: { audit_id: auditId, issue_id: issueId, decision } });
+      await request('/api/review', { method: 'POST', body: {
+        audit_id: auditId, issue_id: issueId, decision, review_note: reviewNote
+      } });
       if (state.audit?.audit_id !== auditId) return;
       state.reviews.set(issueId, decision);
+      state.reviewNotes.set(issueId, reviewNote);
+      state.noteDrafts.delete(issueId);
       announce(`复核状态已保存：${DECISIONS[decision]}。`);
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
     } catch (error) {
@@ -993,12 +1025,41 @@
     }
   }
 
+  function batchReviewMessage(result) {
+    const succeeded = Number(result?.success_count || 0);
+    const failed = Number(result?.failure_count || 0);
+    return failed
+      ? `批量复核完成：成功 ${succeeded} 条，失败 ${failed} 条。失败项仍保持选中，但备注已清空，重试需重新填写。`
+      : `批量复核完成：成功 ${succeeded} 条。`;
+  }
+
+  function applyBatchReviewResult(result, decision, reviewNote) {
+    const succeeded = [];
+    (result?.results || []).forEach((item) => {
+      if (!item || !item.ok) return;
+      state.reviews.set(item.issue_id, decision);
+      state.reviewNotes.set(item.issue_id, reviewNote);
+      state.noteDrafts.delete(item.issue_id);
+      state.selectedIssues.delete(item.issue_id);
+      succeeded.push(item.issue_id);
+    });
+    return { succeeded, message: batchReviewMessage(result) };
+  }
+
+  function resetBatchNote() {
+    state.batchNote = '';
+    if (typeof document === 'undefined') return;
+    const input = $('batch-note');
+    if (input) input.value = '';
+  }
+
   function showBatchConfirm(decision) {
     if (!state.ready || !state.audit?.audit_id || isActive() || state.batchReviewing) return;
     if (!state.selectedIssues.size) { announce('请先选择要复核的问题。'); return; }
     state.batchDecision = decision;
     const label = decision === 'confirmed' ? '批量确认' : '批量标记误报';
     $('batch-confirm-message').textContent = `${label}：将对已选的 ${state.selectedIssues.size} 条问题执行${DECISIONS[decision]}，只更新人工复核状态，不改变扫描结果。确认继续？`;
+    $('batch-note').value = state.batchNote;
     $('batch-confirm-panel').hidden = false;
     $('batch-confirm-yes').focus();
     updateControls();
@@ -1015,6 +1076,7 @@
     const auditId = state.audit?.audit_id;
     if (!decision || !auditId || !state.selectedIssues.size || state.batchReviewing) return;
     const issueIds = [...state.selectedIssues];
+    const reviewNote = state.batchNote;
     hideBatchConfirm();
     state.batchReviewing = true;
     alertIn('batch-alert', '');
@@ -1022,24 +1084,18 @@
     renderIssues();
     try {
       const result = await request(`/api/audits/${encodeURIComponent(auditId)}/reviews/batch`,
-                                   { method: 'POST', body: { issue_ids: issueIds, decision } });
+                                   { method: 'POST', body: { issue_ids: issueIds, decision, review_note: reviewNote } });
       if (state.audit?.audit_id !== auditId) return;
-      (result.results || []).forEach((item) => {
-        if (!item || !item.ok) return;
-        state.reviews.set(item.issue_id, decision);
-        state.selectedIssues.delete(item.issue_id);
-      });
-      const failed = Number(result.failure_count || 0);
-      alertIn('batch-alert', failed
-        ? `批量复核完成：成功 ${result.success_count || 0} 条，失败 ${failed} 条。失败项仍保持选中，可查看服务端错误后重试。`
-        : `批量复核完成：成功 ${result.success_count || 0} 条。`);
-      announce(`批量复核完成，成功 ${result.success_count || 0} 条，失败 ${failed} 条。`);
+      const applied = applyBatchReviewResult(result, decision, reviewNote);
+      alertIn('batch-alert', applied.message);
+      announce(applied.message);
       renderStats();
       renderIssues();
       if (state.ready) pollLogs();
     } catch (error) {
       if (state.audit?.audit_id === auditId) alertIn('batch-alert', readable(error));
     } finally {
+      resetBatchNote();
       state.batchReviewing = false;
       if (state.audit?.audit_id === auditId) { updateControls(); renderIssues(); }
     }
@@ -1553,6 +1609,7 @@
   });
   $('batch-confirm').addEventListener('click', () => showBatchConfirm('confirmed'));
   $('batch-false-positive').addEventListener('click', () => showBatchConfirm('false_positive'));
+  $('batch-note').addEventListener('input', (event) => { state.batchNote = event.target.value; });
   $('batch-confirm-yes').addEventListener('click', executeBatchReview);
   $('batch-confirm-no').addEventListener('click', hideBatchConfirm);
   $('refresh-tree').addEventListener('click', loadTree);

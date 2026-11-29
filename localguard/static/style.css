@@ -227,6 +227,10 @@ progress::-moz-progress-bar { background: var(--accent); }
 .select-all-label, .selected-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .issue-select { width: 14px; height: 14px; margin: 0; flex: 0 0 auto; }
 #batch-confirm-panel { gap: 10px; flex-wrap: wrap; }
+#batch-confirm-panel textarea { flex: 1 1 100%; }
+.review-note-editor { display: grid; gap: 6px; margin-top: 10px; }
+.review-note-display { color: var(--muted); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-note-input { width: 100%; resize: vertical; font: inherit; font-size: 11px; }
 .results-note { display: flex; align-items: center; gap: 8px; }
 .issues-list { padding: 12px; max-height: 845px; overflow: auto; scrollbar-gutter: stable; }
 .empty-state { display: flex; align-items: center; flex-direction: column; justify-content: center; text-align: center; min-height: 280px; padding: 30px 24px; }
