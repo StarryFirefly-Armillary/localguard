@@ -101,6 +101,37 @@ def review_history_entry(payload: dict, fallback_time: float) -> dict:
     }
 
 
+def empty_review_counts() -> dict:
+    return {'total': 0, 'reviewed': 0, 'unreviewed': 0,
+            'confirmed': 0, 'false_positive': 0}
+
+
+def add_review_counts(counts: dict, issue: dict) -> None:
+    counts['total'] += 1
+    decision = issue.get('review') or 'unreviewed'
+    if decision not in ('confirmed', 'false_positive'):
+        decision = 'unreviewed'
+    counts[decision] += 1
+    counts['reviewed'] = counts['confirmed'] + counts['false_positive']
+    counts['unreviewed'] = counts['total'] - counts['reviewed']
+
+
+def review_summary(result: dict) -> dict:
+    overall = empty_review_counts()
+    by_rule = {}
+    by_scanner = {}
+    for issue in result.get('issues', []):
+        if not isinstance(issue, dict):
+            continue
+        add_review_counts(overall, issue)
+        identity = finding_log_fields(issue, {})
+        rule = identity.get('rule_id') or 'unknown'
+        scanner = identity.get('scanner') or 'unknown'
+        add_review_counts(by_rule.setdefault(rule, empty_review_counts()), issue)
+        add_review_counts(by_scanner.setdefault(scanner, empty_review_counts()), issue)
+    return {'overall': overall, 'by_rule': by_rule, 'by_scanner': by_scanner}
+
+
 def create_app(config: Config | None = None):
     registry = ToolRegistry(config or Config.load())
     sessions = {}
@@ -249,6 +280,11 @@ def create_app(config: Config | None = None):
         # Advisory quality metrics from past human reviews. No findings are
         # suppressed by these numbers; they only inform the user.
         return registry.store.triage_accuracy()
+
+    @app.get('/api/audits/{audit_id}/review-summary')
+    async def review_summary_endpoint(audit_id: str, request: Request):
+        result = registry.store.get(audit_id, session(request))
+        return review_summary(result)
 
     @app.get('/api/audits/{audit_id}/review-history')
     async def review_history(audit_id: str, request: Request, issue_id: str = '', limit: int = 200):

@@ -1074,3 +1074,159 @@ def test_store_review_history_sql_filters_order_limit_and_legacy(chat_client, mo
     all_issues = store.review_history(audit_id, limit=10)
     assert len(all_issues) == 4
     assert [entry['decision'] for entry in all_issues][-1] == 'false_positive'
+
+
+def summary_issue(issue_id, rule_id, scanner='semgrep'):
+    issue = batch_review_issue(issue_id)
+    issue['evidence'][0]['rule_id'] = rule_id
+    issue['evidence'][0]['tool'] = scanner
+    issue['explanation'] = 'SUMMARY_SECRET_SOURCE'
+    return issue
+
+
+def test_review_summary_empty_and_all_unreviewed(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    empty = seed_audit(registry, sid, target, [])
+    response = client.get(f'/api/audits/{empty}/review-summary')
+    assert response.status_code == 200
+    assert response.json() == {
+        'overall': {'total': 0, 'reviewed': 0, 'unreviewed': 0,
+                    'confirmed': 0, 'false_positive': 0},
+        'by_rule': {}, 'by_scanner': {},
+    }
+
+    audit_id = seed_audit(registry, sid, target, [
+        summary_issue('a' * 32, 'lg.rule.a', 'semgrep'),
+        summary_issue('b' * 32, 'lg.rule.b', 'patterns'),
+    ])
+    response = client.get(f'/api/audits/{audit_id}/review-summary')
+    summary = response.json()
+    assert summary['overall'] == {'total': 2, 'reviewed': 0, 'unreviewed': 2,
+                                  'confirmed': 0, 'false_positive': 0}
+    assert summary['by_rule']['lg.rule.a']['total'] == 1
+    assert summary['by_scanner']['semgrep']['unreviewed'] == 1
+    assert 'SUMMARY_SECRET_SOURCE' not in response.text
+
+
+def test_review_summary_partial_legacy_and_conflict(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [
+        summary_issue('a' * 32, 'lg.rule.a'),
+        summary_issue('b' * 32, 'lg.rule.a'),
+        summary_issue('c' * 32, 'lg.rule.b'),
+        summary_issue('d' * 32, 'lg.rule.b'),
+    ])
+    note_secret = 'SUMMARY_NOTE_SECRET'
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed', note_secret)
+    with sqlite3.connect(registry.store.path) as db:
+        # Legacy row: no rule_id/model_verdict metadata.
+        db.execute("INSERT INTO reviews(audit_id,issue_id,decision) VALUES(?,?,?)",
+                   (audit_id, 'b' * 32, 'false_positive'))
+        # Conflicting/invalid state must not inflate reviewed counts.
+        db.execute("INSERT INTO reviews(audit_id,issue_id,decision) VALUES(?,?,?)",
+                   (audit_id, 'c' * 32, 'conflicting'))
+
+    response = client.get(f'/api/audits/{audit_id}/review-summary')
+    summary = response.json()
+    assert summary['overall'] == {'total': 4, 'reviewed': 2, 'unreviewed': 2,
+                                  'confirmed': 1, 'false_positive': 1}
+    assert summary['by_rule']['lg.rule.a'] == {
+        'total': 2, 'reviewed': 2, 'unreviewed': 0, 'confirmed': 1, 'false_positive': 1}
+    assert summary['by_rule']['lg.rule.b'] == {
+        'total': 2, 'reviewed': 0, 'unreviewed': 2, 'confirmed': 0, 'false_positive': 0}
+    assert summary['by_scanner']['semgrep']['total'] == 4
+    for forbidden in (note_secret, 'SUMMARY_SECRET_SOURCE', sid):
+        assert forbidden not in response.text
+
+
+def test_review_summary_requires_ownership(chat_client):
+    client, registry, target, _ = chat_client
+    foreign = seed_audit(registry, 'other-session', target, [summary_issue('a' * 32, 'lg.rule')])
+    response = client.get(f'/api/audits/{foreign}/review-summary')
+    assert response.status_code == 400
+    assert 'Unknown audit_id for this session' in response.json()['error']
+
+
+def test_ui_review_summary_helpers():
+    result = run_ui('''
+      const summary = {
+        overall: {total: 4, reviewed: 1, unreviewed: 3, confirmed: 1, false_positive: 0},
+        by_rule: {
+          'lg.rule.b': {total: 1, reviewed: 0, unreviewed: 1, confirmed: 0, false_positive: 0},
+          'lg.rule.a': {total: 3, reviewed: 1, unreviewed: 2, confirmed: 1, false_positive: 0}
+        }
+      };
+      const rows = reviewSummaryRuleRows(summary);
+      return {percent: reviewSummaryPercent(summary),
+              empty: reviewSummaryPercent(null),
+              rules: rows.map((row) => row.rule),
+              text: reviewSummaryRowText(rows[0])};
+    ''')
+    assert result['percent'] == 25
+    assert result['empty'] == 0
+    assert result['rules'] == ['lg.rule.a', 'lg.rule.b']
+    assert result['text'] == 'lg.rule.a · 1/3 · 确认 1 · 误报 0'
+
+
+def test_ui_poll_audit_refreshes_summary_after_multipage_completion():
+    result = run_ui('''
+      return (async () => {
+      state.ready = true;
+      state.pollEpoch = 7;
+      state.audit = {audit_id: 'a'.repeat(32), status: 'queued', issues: []};
+      const refreshSnapshots = [];
+      let stage = 0;
+      tool = async (name, args) => {
+        stage += 1;
+        if (stage === 1) return {status: 'running', progress: 40, issues: []};
+        if (args.offset === 1) return {
+          status: 'completed', progress: 100, truncated: false,
+          issues: [{id: 'b'.repeat(32)}, {id: 'c'.repeat(32)}], audit_id: 'a'.repeat(32)
+        };
+        return {
+          status: 'completed', progress: 100, truncated: true, next_offset: 1,
+          issues: [{id: 'd'.repeat(32)}], audit_id: 'a'.repeat(32)
+        };
+      };
+      renderAudit = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {
+        refreshSnapshots.push(state.audit.issues.map((issue) => issue.id));
+      };
+      await pollAudit(7);
+      await pollAudit(7);
+      return {status: state.audit.status, refreshSnapshots};
+      })();
+    ''')
+    assert result['status'] == 'completed'
+    assert result['refreshSnapshots'] == [
+        ['d' * 32, 'b' * 32, 'c' * 32]]
+
+
+def test_ui_review_summary_ignores_out_of_order_promises():
+    result = run_ui('''
+      return (async () => {
+      state.ready = true;
+      state.audit = {audit_id: 'current-audit'};
+      state.reviewSummary = null;
+      state.reviewSummarySeq = 0;
+      const resolvers = [];
+      request = async () => new Promise((resolve) => resolvers.push(resolve));
+      renderReviewSummary = () => {};
+      const first = loadReviewSummary();
+      const second = loadReviewSummary();
+      resolvers[1]({overall: {total: 2, reviewed: 2, unreviewed: 0,
+                              confirmed: 2, false_positive: 0}, by_rule: {}});
+      for (let index = 0; index < 5; index += 1) await Promise.resolve();
+      const afterNew = state.reviewSummary.overall.total;
+      resolvers[0]({overall: {total: 1, reviewed: 1, unreviewed: 0,
+                              confirmed: 1, false_positive: 0}, by_rule: {}});
+      await Promise.all([first, second]);
+      return {afterNew, final: state.reviewSummary.overall.total,
+              seq: state.reviewSummarySeq};
+      })();
+    ''')
+    assert result == {'afterNew': 2, 'final': 2, 'seq': 2}

@@ -20,6 +20,7 @@
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
+    reviewSummary: null, reviewSummarySeq: 0,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
@@ -521,6 +522,36 @@
     }
   }
 
+  function renderReviewSummary() {
+    const summary = state.reviewSummary;
+    const panel = $('review-summary');
+    if (!panel) return;
+    panel.hidden = !summary;
+    if (!summary) return;
+    const overall = summary.overall || {};
+    const percent = reviewSummaryPercent(summary);
+    $('review-progress').value = percent;
+    $('review-progress-label').textContent = `${Number(overall.reviewed || 0)}/${Number(overall.total || 0)} · ${percent}%`;
+    $('review-summary-rules').replaceChildren(...reviewSummaryRuleRows(summary).map((row) =>
+      node('li', '', reviewSummaryRowText(row))));
+  }
+
+  async function loadReviewSummary() {
+    if (!state.ready || !state.audit?.audit_id) return;
+    const auditId = state.audit.audit_id;
+    const seq = ++state.reviewSummarySeq;
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/review-summary`);
+      if (!shouldApplyReviewSummary(auditId, seq)) return;
+      state.reviewSummary = result;
+      renderReviewSummary();
+    } catch {
+      if (!shouldApplyReviewSummary(auditId, seq)) return;
+      state.reviewSummary = null;
+      renderReviewSummary();
+    }
+  }
+
   async function loadReviewHistory(issueId) {
     if (!state.ready || !state.audit?.audit_id || !issueId) return;
     if (state.reviewHistory.has(issueId) || state.reviewHistoryLoading.has(issueId)) return;
@@ -623,6 +654,8 @@
     state.reviewMeta.clear();
     state.reviewHistory.clear();
     state.reviewHistoryLoading.clear();
+    state.reviewSummary = null;
+    state.reviewSummarySeq += 1;
     state.noteDrafts.clear();
     state.selectedIssues.clear();
     state.batchDecision = null;
@@ -647,6 +680,7 @@
     // Always obtain an authoritative status snapshot, including the server-resolved root.
     if (isActive()) schedulePoll(0);
     else pollAudit(state.pollEpoch);
+    loadReviewSummary();
   }
 
   function schedulePoll(delay = 900) {
@@ -680,6 +714,7 @@
       state.audit = { ...state.audit, ...data, audit_id: auditId };
       alertIn('poll-alert', '');
       renderAudit();
+      if (TERMINAL.has(String(state.audit.status).toLowerCase())) loadReviewSummary();
       if (isActive()) schedulePoll();
       else if (previousStatus !== state.audit.status) announce(FAILED.has(state.audit.status) ? '审查未完成，请查看错误与覆盖说明。' : `审查已结束，返回 ${issues().length} 个问题，请人工复核。`);
     } catch (error) {
@@ -775,6 +810,24 @@
   function reviewHistoryLine(entry) {
     const value = (key) => displayReviewMeta(entry?.[key]);
     return `${value('time')} · ${value('reviewer')} · ${value('decision')} · ${value('rule_id')} · ${value('path')}:${value('line')}`;
+  }
+  function reviewSummaryPercent(summary) {
+    const overall = summary?.overall;
+    if (!overall || !Number(overall.total)) return 0;
+    return Math.round(Number(overall.reviewed || 0) / Number(overall.total) * 100);
+  }
+  function reviewSummaryRuleRows(summary) {
+    return Object.entries(summary?.by_rule || {})
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([rule, counts]) => ({ rule, ...counts }));
+  }
+  function reviewSummaryRowText(row) {
+    return `${row.rule} · ${row.reviewed}/${row.total} · 确认 ${row.confirmed} · 误报 ${row.false_positive}`;
+  }
+  function shouldApplyReviewSummary(auditId, seq,
+                                    currentAuditId = state.audit?.audit_id,
+                                    currentSeq = state.reviewSummarySeq) {
+    return seq === currentSeq && Boolean(auditId) && auditId === currentAuditId;
   }
   function reviewMetaOf(issue) {
     const id = String(issue?.id || '');
@@ -1184,6 +1237,7 @@
       state.reviewHistory.delete(issueId);
       announce(`复核状态已保存：${DECISIONS[decision]}。`);
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
+      loadReviewSummary();
     } catch (error) {
       if (state.audit?.audit_id === auditId) state.reviewErrors.set(issueId, `${readable(error)} 可再次点击复核按钮重试。`);
     } finally {
@@ -1263,6 +1317,7 @@
       renderStats();
       renderIssues();
       if (state.ready) pollLogs();
+      loadReviewSummary();
     } catch (error) {
       if (state.audit?.audit_id === auditId) alertIn('batch-alert', readable(error));
     } finally {
