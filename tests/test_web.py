@@ -1197,14 +1197,17 @@ def test_ui_poll_audit_refreshes_summary_after_multipage_completion():
       loadReviewSummary = () => {
         refreshSnapshots.push(state.audit.issues.map((issue) => issue.id));
       };
+      const historyCalls = [];
+      loadAuditReviewHistory = () => { historyCalls.push('history'); };
       await pollAudit(7);
       await pollAudit(7);
-      return {status: state.audit.status, refreshSnapshots};
+      return {status: state.audit.status, refreshSnapshots, historyCalls};
       })();
     ''')
     assert result['status'] == 'completed'
     assert result['refreshSnapshots'] == [
         ['d' * 32, 'b' * 32, 'c' * 32]]
+    assert result['historyCalls'] == ['history']
 
 
 def test_ui_review_summary_ignores_out_of_order_promises():
@@ -1442,3 +1445,168 @@ def test_filtered_csv_export_validation_and_ownership(chat_client):
 def test_ui_filtered_csv_filename():
     result = run_ui("return filteredCsvFilename('abc-123/456');")
     assert result == 'localguard-abc-123_456-filtered.csv'
+
+
+def test_review_history_api_six_field_contract(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed', 'CONTRACT_SECRET_NOTE')
+    response = client.get(f'/api/audits/{audit_id}/review-history')
+    assert response.status_code == 200
+    entries = response.json()['history']
+    assert len(entries) == 1
+    assert set(entries[0]) == {'time', 'reviewer', 'decision', 'rule_id', 'path', 'line'}
+    assert 'CONTRACT_SECRET_NOTE' not in response.text
+
+
+def test_ui_review_activity_rows_newest_first():
+    result = run_ui('''
+      const rows = reviewActivityRows([
+        {time: '2026-11-30T01:00:00Z', decision: 'confirmed'},
+        {time: '2026-11-30T03:00:00Z', decision: 'false_positive'},
+        {time: '2026-11-30T02:00:00Z', decision: 'confirmed'}
+      ]);
+      return rows.map((row) => row.decision + ':' + row.time);
+    ''')
+    assert result == [
+        'false_positive:2026-11-30T03:00:00Z',
+        'confirmed:2026-11-30T02:00:00Z',
+        'confirmed:2026-11-30T01:00:00Z',
+    ]
+
+
+def test_ui_review_activity_load_empty_and_error():
+    result = run_ui('''
+      return (async () => {
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {
+            hidden: false, textContent: '', items: [],
+            replaceChildren(...items) { this.items = items; }
+          };
+          return elements[id];
+        },
+        createElement: (tag) => ({tag, className: '', textContent: ''})
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-a', status: 'completed'};
+      state.auditReviewHistory = null;
+      state.auditReviewHistorySeq = 0;
+      state.auditReviewHistoryError = '';
+      const paths = [];
+      request = async (path) => {
+        paths.push(path);
+        return {history: [
+          {time: '2026-11-30T01:00:00Z', reviewer: 'session-old', decision: 'confirmed',
+           rule_id: 'lg.rule.a', path: 'C:/src/a.py', line: 1},
+          {time: '2026-11-30T03:00:00Z', reviewer: 'session-new', decision: 'false_positive',
+           rule_id: 'lg.rule.b', path: 'C:/src/b.py', line: 2}
+        ]};
+      };
+      await loadAuditReviewHistory();
+      const loaded = {
+        path: paths[0],
+        status: document.getElementById('review-activity-status').textContent,
+        lines: document.getElementById('review-activity-list').items.map((item) => item.textContent)
+      };
+      request = async () => ({history: []});
+      await loadAuditReviewHistory();
+      const empty = document.getElementById('review-activity-status').textContent;
+      request = async () => { throw new ApiError('无权访问该审计'); };
+      await loadAuditReviewHistory();
+      const failed = document.getElementById('review-activity-status').textContent;
+      return {loaded, empty, failed};
+      })();
+    ''')
+    assert result['loaded']['path'] == '/api/audits/audit-a/review-history?limit=200&latest=1'
+    assert result['loaded']['status'] == '最近 2 条复核记录'
+    assert result['loaded']['lines'][0].startswith('2026-11-30T03:00:00Z · session-new · false_positive')
+    assert result['loaded']['lines'][1].startswith('2026-11-30T01:00:00Z · session-old · confirmed')
+    assert result['empty'] == '暂无复核记录。'
+    assert result['failed'] == '复核动态加载失败：无权访问该审计'
+
+
+def test_review_history_latest_returns_newest_200(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    records = []
+    for index in range(205):
+        stamp = 1000 + index
+        records.append((stamp, json.dumps({
+            'event': 'human_review', 'audit_id': audit_id, 'issue_id': 'a' * 32,
+            'decision': 'confirmed', 'rule_id': f'lg.rule.{index:03d}',
+            'scanner': 'semgrep', 'path': 'C:/src/a.py', 'line': 1,
+            'reviewer': f'session-{index:03d}', 'time': stamp,
+        })))
+    with sqlite3.connect(registry.store.path) as db:
+        db.executemany('INSERT INTO logs(time,payload) VALUES(?,?)', records)
+
+    default = client.get(f'/api/audits/{audit_id}/review-history')
+    assert default.status_code == 200
+    default_rules = [entry['rule_id'] for entry in default.json()['history']]
+    assert len(default_rules) == 200
+    assert default_rules[0] == 'lg.rule.000'
+    assert default_rules[-1] == 'lg.rule.199'
+
+    latest = client.get(f'/api/audits/{audit_id}/review-history?limit=200&latest=1')
+    assert latest.status_code == 200
+    latest_rules = [entry['rule_id'] for entry in latest.json()['history']]
+    assert len(latest_rules) == 200
+    assert latest_rules[0] == 'lg.rule.204'
+    assert latest_rules[-1] == 'lg.rule.005'
+    assert not any(rule in latest_rules for rule in
+                   ('lg.rule.000', 'lg.rule.001', 'lg.rule.002', 'lg.rule.003', 'lg.rule.004'))
+    assert set(latest.json()['history'][0]) == {
+        'time', 'reviewer', 'decision', 'rule_id', 'path', 'line'}
+
+
+def test_ui_review_activity_ignores_out_of_order_promises():
+    result = run_ui('''
+      return (async () => {
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {
+            hidden: false, textContent: '', items: [],
+            replaceChildren(...items) { this.items = items; }
+          };
+          return elements[id];
+        },
+        createElement: (tag) => ({tag, className: '', textContent: ''})
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-a', status: 'completed'};
+      state.auditReviewHistory = null;
+      state.auditReviewHistorySeq = 0;
+      state.auditReviewHistoryLoading = false;
+      state.auditReviewHistoryError = '';
+      const resolvers = [];
+      request = async () => new Promise((resolve) => resolvers.push(resolve));
+      const first = loadAuditReviewHistory();
+      const second = loadAuditReviewHistory();
+      resolvers[1]({history: [
+        {time: '2026-11-30T03:00:00Z', reviewer: 'session-new', decision: 'confirmed',
+         rule_id: 'lg.rule.new', path: 'C:/src/new.py', line: 2}
+      ]});
+      for (let index = 0; index < 5; index += 1) await Promise.resolve();
+      const afterNew = state.auditReviewHistory.length;
+      resolvers[0]({history: [
+        {time: '2026-11-30T01:00:00Z', reviewer: 'session-old', decision: 'false_positive',
+         rule_id: 'lg.rule.old', path: 'C:/src/old.py', line: 1}
+      ]});
+      await Promise.all([first, second]);
+      return {
+        afterNew,
+        final: state.auditReviewHistory.length,
+        firstLine: document.getElementById('review-activity-list').items[0].textContent,
+        seq: state.auditReviewHistorySeq
+      };
+      })();
+    ''')
+    assert result['afterNew'] == 1
+    assert result['final'] == 1
+    assert result['firstLine'].startswith('2026-11-30T03:00:00Z · session-new · confirmed · lg.rule.new')
+    assert result['seq'] == 2

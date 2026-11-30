@@ -324,13 +324,14 @@ class Store:
             })
         return audits
 
-    def review_history(self, audit_id, issue_id=None, limit=200):
-        """Structured human-review events for one audit, oldest first.
+    def review_history(self, audit_id, issue_id=None, limit=200, latest=False):
+        """Structured human-review events for one audit.
 
         Filtering happens in SQLite (JSON1) so unrelated log rows are never
         returned to the caller. Ordinary calls stay bounded; explicit
-        limit=None removes the LIMIT for full-export paths only. `time` is
-        filled from the log row when an old event lacks it.
+        limit=None removes the LIMIT for full-export paths only. `latest=True`
+        selects the newest N rows in newest-first order. `time` is filled from
+        the log row when an old event lacks it.
         """
         bounded = None
         if limit is not None:
@@ -345,7 +346,8 @@ class Store:
         if issue_id:
             sql += " AND json_extract(payload,'$.issue_id')=?"
             params.append(issue_id)
-        sql += " ORDER BY id ASC, time ASC"
+        sql += (" ORDER BY id DESC, time DESC" if latest
+                else " ORDER BY id ASC, time ASC")
         if bounded is not None:
             sql += " LIMIT ?"
             params.append(bounded)

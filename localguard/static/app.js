@@ -21,6 +21,8 @@
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
     reviewSummary: null, reviewSummarySeq: 0, reviewView: 'rule',
+    auditReviewHistory: null, auditReviewHistorySeq: 0,
+    auditReviewHistoryLoading: false, auditReviewHistoryError: '',
     exportingReviewHistory: false, exportingFilteredCsv: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
@@ -566,6 +568,62 @@
     }
   }
 
+  function reviewActivityRows(entries) {
+    return (entries || []).filter((entry) => entry && typeof entry === 'object')
+      .sort((left, right) => String(right.time || '').localeCompare(String(left.time || '')));
+  }
+
+  function reviewActivityStatusText() {
+    if (!state.audit?.audit_id || isActive()) return '等待审查完成…';
+    if (state.auditReviewHistoryLoading) return '正在加载复核动态…';
+    if (state.auditReviewHistoryError) return state.auditReviewHistoryError;
+    if (!state.auditReviewHistory) return '尚未加载复核动态。';
+    if (!state.auditReviewHistory.length) return '暂无复核记录。';
+    return `最近 ${state.auditReviewHistory.length} 条复核记录`;
+  }
+
+  function renderAuditReviewHistory() {
+    const panel = $('review-activity');
+    if (!panel) return;
+    const terminal = Boolean(state.audit?.audit_id) && !isActive();
+    panel.hidden = !terminal;
+    if (!terminal) return;
+    $('review-activity-status').textContent = reviewActivityStatusText();
+    const rows = reviewActivityRows(state.auditReviewHistory);
+    $('review-activity-count').textContent = state.auditReviewHistory
+      ? `${rows.length} 条` : '—';
+    $('review-activity-list').replaceChildren(...rows.map((entry) =>
+      node('li', '', reviewHistoryLine(entry))));
+  }
+
+  async function loadAuditReviewHistory() {
+    if (!state.ready || !state.audit?.audit_id || isActive()) {
+      state.auditReviewHistory = null;
+      state.auditReviewHistoryError = '';
+      renderAuditReviewHistory();
+      return;
+    }
+    const auditId = state.audit.audit_id;
+    const seq = ++state.auditReviewHistorySeq;
+    state.auditReviewHistoryLoading = true;
+    renderAuditReviewHistory();
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/review-history?limit=200&latest=1`);
+      if (seq !== state.auditReviewHistorySeq || state.audit?.audit_id !== auditId) return;
+      state.auditReviewHistory = Array.isArray(result?.history) ? result.history : [];
+      state.auditReviewHistoryError = '';
+    } catch (error) {
+      if (seq !== state.auditReviewHistorySeq || state.audit?.audit_id !== auditId) return;
+      state.auditReviewHistory = null;
+      state.auditReviewHistoryError = `复核动态加载失败：${readable(error)}`;
+    } finally {
+      if (seq === state.auditReviewHistorySeq && state.audit?.audit_id === auditId) {
+        state.auditReviewHistoryLoading = false;
+        renderAuditReviewHistory();
+      }
+    }
+  }
+
   async function loadReviewHistory(issueId) {
     if (!state.ready || !state.audit?.audit_id || !issueId) return;
     if (state.reviewHistory.has(issueId) || state.reviewHistoryLoading.has(issueId)) return;
@@ -699,6 +757,10 @@
     state.reviewSummary = null;
     state.reviewView = 'rule';
     state.reviewSummarySeq += 1;
+    state.auditReviewHistory = null;
+    state.auditReviewHistorySeq += 1;
+    state.auditReviewHistoryLoading = false;
+    state.auditReviewHistoryError = '';
     state.noteDrafts.clear();
     state.selectedIssues.clear();
     state.batchDecision = null;
@@ -718,6 +780,7 @@
     alertIn('audit-error', '');
     alertIn('export-alert', '');
     renderAudit();
+    renderAuditReviewHistory();
     resetLogs();
     startLogPolling();
     // Always obtain an authoritative status snapshot, including the server-resolved root.
@@ -757,7 +820,10 @@
       state.audit = { ...state.audit, ...data, audit_id: auditId };
       alertIn('poll-alert', '');
       renderAudit();
-      if (TERMINAL.has(String(state.audit.status).toLowerCase())) loadReviewSummary();
+      if (TERMINAL.has(String(state.audit.status).toLowerCase())) {
+        loadReviewSummary();
+        loadAuditReviewHistory();
+      }
       if (isActive()) schedulePoll();
       else if (previousStatus !== state.audit.status) announce(FAILED.has(state.audit.status) ? '审查未完成，请查看错误与覆盖说明。' : `审查已结束，返回 ${issues().length} 个问题，请人工复核。`);
     } catch (error) {
@@ -1295,6 +1361,7 @@
       announce(`复核状态已保存：${DECISIONS[decision]}。`);
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
       loadReviewSummary();
+      loadAuditReviewHistory();
     } catch (error) {
       if (state.audit?.audit_id === auditId) state.reviewErrors.set(issueId, `${readable(error)} 可再次点击复核按钮重试。`);
     } finally {
@@ -1375,6 +1442,7 @@
       renderIssues();
       if (state.ready) pollLogs();
       loadReviewSummary();
+      loadAuditReviewHistory();
     } catch (error) {
       if (state.audit?.audit_id === auditId) alertIn('batch-alert', readable(error));
     } finally {
@@ -1916,6 +1984,9 @@
   $('export-review-history').addEventListener('click', exportReviewHistoryCsv);
   $('review-view-rule').addEventListener('click', () => setReviewView('rule'));
   $('review-view-scanner').addEventListener('click', () => setReviewView('scanner'));
+  $('review-activity').addEventListener('toggle', () => {
+    if ($('review-activity').open) loadAuditReviewHistory();
+  });
   $('compare-summary').addEventListener('click', (event) => {
     const button = event.target.closest('[data-compare-group]');
     if (!button || !state.comparison) return;

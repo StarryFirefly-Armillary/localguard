@@ -335,9 +335,10 @@ def create_app(config: Config | None = None):
         return review_summary(result)
 
     @app.get('/api/audits/{audit_id}/review-history')
-    async def review_history(audit_id: str, request: Request, issue_id: str = '', limit: int = 200):
+    async def review_history(audit_id: str, request: Request, issue_id: str = '',
+                             limit: int = 200, latest: bool = False):
         registry.store.get(audit_id, session(request))
-        payloads = registry.store.review_history(audit_id, issue_id or None, limit)
+        payloads = registry.store.review_history(audit_id, issue_id or None, limit, latest)
         return {'history': [review_history_entry(payload, payload.get('time', 0))
                             for payload in payloads]}
 
