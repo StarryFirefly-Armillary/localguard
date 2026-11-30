@@ -1396,3 +1396,49 @@ def test_ui_review_summary_view_switch_and_refresh():
         'refreshed': ['semgrep · 2/2 · 确认 1 · 误报 1'],
         'view': 'scanner',
     }
+
+
+def test_filtered_csv_export_subset_order_and_redaction(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    first = summary_issue('a' * 32, '=cmd|rule')
+    first['locations'][0]['path'] = '+C:/src/中文,新/订单\n详情.py'
+    first['explanation'] = 'FILTERED_EXPORT_SECRET_SOURCE'
+    audit_id = seed_audit(registry, sid, target, [
+        first, summary_issue('b' * 32, 'lg.rule.b'), summary_issue('c' * 32, 'lg.rule.c')])
+
+    response = client.post(f'/api/audits/{audit_id}/export.csv',
+                           json={'issue_ids': ['c' * 32, 'a' * 32]})
+    assert response.status_code == 200
+    assert response.content.startswith(b'\xef\xbb\xbf')
+    assert b'\r\n' in response.content
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    assert rows[0] == list(CSV_FIELDS)
+    assert len(rows) == 3
+    assert [row[0] for row in rows[1:]] == ['a' * 32, 'c' * 32]
+    assert rows[1][1] == "'=cmd|rule"
+    assert rows[1][4] == "'+C:/src/中文,新/订单\n详情.py"
+    for forbidden in ('FILTERED_EXPORT_SECRET_SOURCE', sid, 'RAW_SESSION_SECRET'):
+        assert forbidden not in response.text
+
+
+def test_filtered_csv_export_validation_and_ownership(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    endpoint = f'/api/audits/{audit_id}/export.csv'
+
+    assert client.post(endpoint, json={'issue_ids': []}).status_code == 400
+    assert client.post(endpoint, json={'issue_ids': ['unknown']}).status_code == 400
+    assert client.post(endpoint, headers={'x-csrf-token': 'bad'},
+                       json={'issue_ids': ['a' * 32]}).status_code == 403
+
+    foreign = seed_audit(registry, 'other-session', target,
+                         [summary_issue('a' * 32, 'lg.rule')])
+    assert client.post(f'/api/audits/{foreign}/export.csv',
+                       json={'issue_ids': ['a' * 32]}).status_code == 400
+
+
+def test_ui_filtered_csv_filename():
+    result = run_ui("return filteredCsvFilename('abc-123/456');")
+    assert result == 'localguard-abc-123_456-filtered.csv'

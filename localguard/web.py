@@ -134,6 +134,27 @@ def review_summary(result: dict) -> dict:
     return {'overall': overall, 'by_rule': by_rule, 'by_scanner': by_scanner}
 
 
+def issue_csv_row(issue: dict) -> list:
+    identity = finding_log_fields(issue, {})
+    triage = issue.get('triage') if isinstance(issue.get('triage'), dict) else {}
+    return [
+        csv_cell(issue.get('id') or identity['issue_id']),
+        csv_cell(issue.get('rule_id') or identity['rule_id'] or 'N/A'),
+        csv_cell(issue.get('scanner') or identity['scanner'] or 'N/A'),
+        csv_cell(issue.get('engine') or identity['engine'] or 'N/A'),
+        csv_cell(identity['path']),
+        csv_cell(identity['line']),
+        csv_cell(issue.get('severity')),
+        csv_cell(issue.get('category')),
+        csv_cell(issue.get('cwe')),
+        csv_cell(issue.get('review') or 'unreviewed'),
+        csv_cell(triage.get('verdict')),
+        csv_cell(issue.get('review_note')),
+        csv_cell(issue.get('reviewed_at')),
+        csv_cell(issue.get('reviewer')),
+    ]
+
+
 def create_app(config: Config | None = None):
     registry = ToolRegistry(config or Config.load())
     sessions = {}
@@ -401,27 +422,39 @@ def create_app(config: Config | None = None):
         writer = csv.writer(buffer, lineterminator='\r\n')
         writer.writerow(CSV_FIELDS)
         for issue in result.get('issues', []):
-            identity = finding_log_fields(issue, {})
-            triage = issue.get('triage') if isinstance(issue.get('triage'), dict) else {}
-            writer.writerow([
-                csv_cell(issue.get('id') or identity['issue_id']),
-                csv_cell(issue.get('rule_id') or identity['rule_id'] or 'N/A'),
-                csv_cell(issue.get('scanner') or identity['scanner'] or 'N/A'),
-                csv_cell(issue.get('engine') or identity['engine'] or 'N/A'),
-                csv_cell(identity['path']),
-                csv_cell(identity['line']),
-                csv_cell(issue.get('severity')),
-                csv_cell(issue.get('category')),
-                csv_cell(issue.get('cwe')),
-                csv_cell(issue.get('review') or 'unreviewed'),
-                csv_cell(triage.get('verdict')),
-                csv_cell(issue.get('review_note')),
-                csv_cell(issue.get('reviewed_at')),
-                csv_cell(issue.get('reviewer')),
-            ])
+            writer.writerow(issue_csv_row(issue))
         content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
         return Response(content, media_type='text/csv',
                         headers={'Content-Disposition': f'attachment; filename="localguard-{audit_id}.csv"'})
+
+    @app.post('/api/audits/{audit_id}/export.csv')
+    async def export_filtered_csv(audit_id: str, request: Request):
+        sid = session(request)
+        result = registry.store.get(audit_id, sid)
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError('Request body must be a JSON object')
+        issue_ids = data.get('issue_ids')
+        if not isinstance(issue_ids, list) or not issue_ids:
+            raise ValueError('issue_ids must be a non-empty list')
+        if any(not isinstance(issue_id, str) or not issue_id for issue_id in issue_ids):
+            raise ValueError('Each issue_id must be a non-empty string')
+        issues = [issue for issue in result.get('issues', []) if isinstance(issue, dict)]
+        known = {issue.get('id') for issue in issues}
+        unknown = [issue_id for issue_id in issue_ids if issue_id not in known]
+        if unknown:
+            raise ValueError(f'Unknown issue_id: {unknown[0]}')
+        requested = set(issue_ids)
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer, lineterminator='\r\n')
+        writer.writerow(CSV_FIELDS)
+        for issue in issues:
+            if issue.get('id') in requested:
+                writer.writerow(issue_csv_row(issue))
+        content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
+        return Response(content, media_type='text/csv', headers={
+            'Content-Disposition': f'attachment; filename="localguard-{audit_id}-filtered.csv"'
+        })
 
     @app.post('/api/chat')
     async def chat(request: Request):

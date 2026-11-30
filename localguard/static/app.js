@@ -20,7 +20,8 @@
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
-    reviewSummary: null, reviewSummarySeq: 0, reviewView: 'rule', exportingReviewHistory: false,
+    reviewSummary: null, reviewSummarySeq: 0, reviewView: 'rule',
+    exportingReviewHistory: false, exportingFilteredCsv: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
@@ -258,6 +259,8 @@
     $('remove-image').disabled = state.imageBusy;
     $('export-report').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exporting;
     $('export-csv').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingCsv;
+    $('export-filtered-csv').disabled = !state.ready || !state.audit?.audit_id || isActive()
+      || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
     const batchReady = state.ready && !isActive() && !state.batchReviewing && state.selectedIssues.size > 0;
@@ -869,6 +872,10 @@
   function reviewSummaryRowText(row) {
     const name = row.scanner ?? row.rule ?? '未知';
     return `${name} · ${row.reviewed}/${row.total} · 确认 ${row.confirmed} · 误报 ${row.false_positive}`;
+  }
+  function filteredCsvFilename(auditId) {
+    const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
+    return `localguard-${safe}-filtered.csv`;
   }
   function reviewHistoryExportFilename(auditId) {
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
@@ -1822,6 +1829,36 @@
     }
   }
 
+  async function exportFilteredCsv() {
+    if (!state.ready || !state.audit?.audit_id || isActive() || state.exportingFilteredCsv
+        || !state.visibleIssueIds?.length) return;
+    const auditId = state.audit.audit_id;
+    const issueIds = [...state.visibleIssueIds];
+    state.exportingFilteredCsv = true;
+    updateControls();
+    alertIn('export-alert', '');
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/export.csv`, {
+        method: 'POST', body: { issue_ids: issueIds }, blob: true
+      });
+      if (!result.blob) throw new ApiError('筛选结果 CSV 接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      anchor.download = filteredCsvFilename(auditId);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      announce('筛选结果 CSV 已交给浏览器下载。');
+    } catch (error) {
+      alertIn('export-alert', readable(error), exportFilteredCsv, '重试筛选结果导出');
+    } finally {
+      state.exportingFilteredCsv = false;
+      updateControls();
+    }
+  }
+
   $('form-tab').addEventListener('click', () => switchMode('form'));
   $('chat-tab').addEventListener('click', () => switchMode('chat'));
   document.querySelector('.mode-tabs').addEventListener('keydown', (event) => {
@@ -1962,6 +1999,7 @@
   $('analyze-image').addEventListener('click', analyzeImage);
   $('export-report').addEventListener('click', exportReport);
   $('export-csv').addEventListener('click', exportCsv);
+  $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
   $('stop-audit').addEventListener('click', stopAudit);
   $('log-pause').addEventListener('click', () => {
     state.logPaused = !state.logPaused;
