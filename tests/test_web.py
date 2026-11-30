@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import logging
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -13,6 +14,7 @@ import time
 from types import SimpleNamespace
 import uuid
 
+import psutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -422,6 +424,19 @@ def seed_audit(registry, session, target, issues):
             (audit_id, session, time.time(), 'completed', json.dumps(args),
              json.dumps(payload, ensure_ascii=False), registry.store.configuration))
     return audit_id
+
+
+def mark_audit_running(registry, audit_id):
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute("UPDATE jobs SET state='running', pid=?, started=? WHERE id=?",
+                   (os.getpid(), psutil.Process().create_time(), audit_id))
+    assert registry.store.claim() is None
+    with sqlite3.connect(registry.store.path) as db:
+        row = db.execute('SELECT state, pid, started FROM jobs WHERE id=?',
+                         (audit_id,)).fetchone()
+    assert row[0] == 'running'
+    assert row[1] == os.getpid()
+    assert row[2] == psutil.Process().create_time()
 
 
 def test_seed_audit_is_completed_and_not_claimable(chat_client):
@@ -1741,8 +1756,7 @@ def test_recent_review_progress_empty_and_running(chat_client):
 
     running_id = seed_audit(registry, sid, target, [summary_issue('b' * 32, 'lg.rule')])
     registry.store.review(running_id, sid, 'b' * 32, 'confirmed')
-    with sqlite3.connect(registry.store.path) as db:
-        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running_id,))
+    mark_audit_running(registry, running_id)
     running = next(row for row in registry.store.recent(sid)
                    if row['audit_id'] == running_id)
     assert running['status'] == 'running'
@@ -1818,8 +1832,7 @@ def test_registry_list_audits_schema_accepts_review_progress(chat_client):
         summary_issue('a' * 32, 'lg.rule.a'), summary_issue('b' * 32, 'lg.rule.b')])
     registry.store.review(completed, sid, 'a' * 32, 'confirmed')
     running = seed_audit(registry, sid, target, [summary_issue('c' * 32, 'lg.rule.c')])
-    with sqlite3.connect(registry.store.path) as db:
-        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running,))
+    mark_audit_running(registry, running)
 
     response = asyncio.run(registry.call('list_audits', {'limit': 10}, sid, 'test'))
     assert response['isError'] is False, response.get('error')
@@ -1839,8 +1852,7 @@ def test_web_list_audits_schema_accepts_review_progress(chat_client):
     completed = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
     registry.store.review(completed, sid, 'a' * 32, 'false_positive')
     running = seed_audit(registry, sid, target, [summary_issue('b' * 32, 'lg.rule')])
-    with sqlite3.connect(registry.store.path) as db:
-        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running,))
+    mark_audit_running(registry, running)
 
     response = client.post('/api/tools/list_audits', json={'limit': 10})
     assert response.status_code == 200
