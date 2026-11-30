@@ -328,14 +328,16 @@ class Store:
         """Structured human-review events for one audit, oldest first.
 
         Filtering happens in SQLite (JSON1) so unrelated log rows are never
-        returned to the caller. A bounded LIMIT keeps legacy audit logs cheap
-        to read. The payload keeps its original fields; `time` is filled from
-        the log row when an old event lacks it.
+        returned to the caller. Ordinary calls stay bounded; explicit
+        limit=None removes the LIMIT for full-export paths only. `time` is
+        filled from the log row when an old event lacks it.
         """
-        try:
-            bounded = max(1, min(int(limit), 1000))
-        except (TypeError, ValueError):
-            bounded = 200
+        bounded = None
+        if limit is not None:
+            try:
+                bounded = max(1, min(int(limit), 1000))
+            except (TypeError, ValueError):
+                bounded = 200
         sql = ("SELECT time,payload FROM logs "
                "WHERE json_extract(payload,'$.event')='human_review' "
                "AND json_extract(payload,'$.audit_id')=?")
@@ -343,8 +345,10 @@ class Store:
         if issue_id:
             sql += " AND json_extract(payload,'$.issue_id')=?"
             params.append(issue_id)
-        sql += " ORDER BY id ASC, time ASC LIMIT ?"
-        params.append(bounded)
+        sql += " ORDER BY id ASC, time ASC"
+        if bounded is not None:
+            sql += " LIMIT ?"
+            params.append(bounded)
         with self.connect() as db:
             rows = db.execute(sql, params).fetchall()
         entries = []
@@ -358,11 +362,13 @@ class Store:
             line = payload.get('line')
             entries.append({
                 'time': payload.get('time', row['time']),
-                'reviewer': payload.get('reviewer'),
-                'decision': payload.get('decision'),
+                'issue_id': payload.get('issue_id'),
                 'rule_id': payload.get('rule_id'),
+                'scanner': payload.get('scanner'),
                 'path': payload.get('path'),
                 'line': line if isinstance(line, int) else None,
+                'decision': payload.get('decision'),
+                'reviewer': payload.get('reviewer'),
             })
         return entries
 

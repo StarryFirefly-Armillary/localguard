@@ -18,7 +18,8 @@ from fastapi.testclient import TestClient
 from localguard import diagnostics
 from localguard.config import Config
 from localguard.model import LocalModel, ModelUnavailable
-from localguard.web import COMPARISON_CSV_FIELDS, CSV_FIELDS, create_app, csv_cell
+from localguard.web import (COMPARISON_CSV_FIELDS, CSV_FIELDS,
+                            REVIEW_HISTORY_CSV_FIELDS, create_app, csv_cell)
 
 
 @pytest.fixture(autouse=True)
@@ -1230,3 +1231,101 @@ def test_ui_review_summary_ignores_out_of_order_promises():
       })();
     ''')
     assert result == {'afterNew': 2, 'final': 2, 'seq': 2}
+
+
+def test_review_history_export_empty(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    response = client.get(f'/api/audits/{audit_id}/review-history/export.csv')
+    assert response.status_code == 200
+    assert response.content.startswith(b'\xef\xbb\xbf')
+    assert b'\r\n' in response.content
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    assert rows == [list(REVIEW_HISTORY_CSV_FIELDS)]
+
+
+def test_review_history_export_fields_order_and_redaction(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    issue = summary_issue('a' * 32, '=cmd|rule')
+    issue['locations'][0]['path'] = '+C:/src/中文,新/订单\n详情.py'
+    issue['explanation'] = 'HISTORY_EXPORT_SECRET_SOURCE'
+    audit_id = seed_audit(registry, sid, target, [issue])
+    note_secret = 'HISTORY_EXPORT_SECRET_NOTE'
+    legacy_time = time.time() - 100
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute('INSERT INTO logs(time,payload) VALUES(?,?)', (legacy_time, json.dumps({
+            'event': 'human_review', 'audit_id': audit_id, 'issue_id': 'a' * 32,
+            'decision': 'confirmed', 'session': 'HISTORY_EXPORT_RAW_SESSION',
+            'time': legacy_time,
+        })))
+    registry.store.review(audit_id, sid, 'a' * 32, 'false_positive', note_secret)
+
+    response = client.get(f'/api/audits/{audit_id}/review-history/export.csv')
+    assert response.status_code == 200
+    raw = response.content
+    assert raw.startswith(b'\xef\xbb\xbf')
+    assert b'\r\n' in raw
+    rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+    assert rows[0] == list(REVIEW_HISTORY_CSV_FIELDS)
+    assert len(rows) == 3
+    assert [row[7] for row in rows[1:]] == ['confirmed', 'false_positive']
+    assert all(len(row) == 9 for row in rows)
+    assert all(row[0] == audit_id for row in rows[1:])
+    assert rows[1][8] == ''
+    assert rows[2][8].startswith('session-')
+    assert rows[2][3] == "'=cmd|rule"
+    assert rows[2][5] == "'+C:/src/中文,新/订单\n详情.py"
+    for forbidden in (note_secret, 'HISTORY_EXPORT_SECRET_SOURCE',
+                      'HISTORY_EXPORT_RAW_SESSION', sid):
+        assert forbidden not in response.text
+
+
+def test_review_history_export_requires_ownership(chat_client):
+    client, registry, target, _ = chat_client
+    foreign = seed_audit(registry, 'other-session', target,
+                         [summary_issue('a' * 32, 'lg.rule')])
+    response = client.get(f'/api/audits/{foreign}/review-history/export.csv')
+    assert response.status_code == 400
+    assert 'Unknown audit_id for this session' in response.json()['error']
+
+
+def test_ui_review_history_export_filename():
+    result = run_ui("return reviewHistoryExportFilename('abc-123/456');")
+    assert result == 'localguard-review-history-abc-123_456.csv'
+
+
+def test_review_history_export_is_unbounded_and_ordered(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    total = 1005
+    records = []
+    for index in range(total):
+        latest = index == total - 1
+        records.append((1000 + index, json.dumps({
+            'event': 'human_review', 'audit_id': audit_id,
+            'issue_id': 'z' * 32 if latest else 'a' * 32,
+            'rule_id': 'lg.rule.latest' if latest else f'lg.rule.{index:04d}',
+            'scanner': 'semgrep', 'path': 'C:/src/中文/latest.py' if latest else 'C:/src/a.py',
+            'line': 1, 'decision': 'confirmed' if latest else 'false_positive',
+            'reviewer': 'session-' + f'{index:012x}', 'time': 1000 + index,
+        })))
+    with sqlite3.connect(registry.store.path) as db:
+        db.executemany('INSERT INTO logs(time,payload) VALUES(?,?)', records)
+
+    response = client.get(f'/api/audits/{audit_id}/review-history/export.csv')
+    assert response.status_code == 200
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    assert rows[0] == list(REVIEW_HISTORY_CSV_FIELDS)
+    assert len(rows) == total + 1
+    assert rows[1][3] == 'lg.rule.0000'
+    assert rows[-1][3] == 'lg.rule.latest'
+    assert rows[-1][2] == 'z' * 32
+    assert rows[-1][7] == 'confirmed'
+    assert [row[7] for row in rows[1:]] == ['false_positive'] * (total - 1) + ['confirmed']
+
+    bounded = client.get(f'/api/audits/{audit_id}/review-history')
+    assert bounded.status_code == 200
+    assert len(bounded.json()['history']) == 200

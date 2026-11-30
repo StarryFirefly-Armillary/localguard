@@ -20,7 +20,7 @@
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
-    reviewSummary: null, reviewSummarySeq: 0,
+    reviewSummary: null, reviewSummarySeq: 0, exportingReviewHistory: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
@@ -258,6 +258,7 @@
     $('remove-image').disabled = state.imageBusy;
     $('export-report').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exporting;
     $('export-csv').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingCsv;
+    $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
     const batchReady = state.ready && !isActive() && !state.batchReviewing && state.selectedIssues.size > 0;
     $('batch-confirm').disabled = !batchReady;
@@ -643,6 +644,34 @@
     }
   }
 
+  async function exportReviewHistoryCsv() {
+    if (!state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory) return;
+    const auditId = state.audit.audit_id;
+    state.exportingReviewHistory = true;
+    updateControls();
+    alertIn('review-history-alert', '');
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/review-history/export.csv`,
+                                   { blob: true });
+      if (!result.blob) throw new ApiError('复核历史 CSV 接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      anchor.download = reviewHistoryExportFilename(auditId);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      alertIn('review-history-alert', '复核历史 CSV 已交给浏览器下载。');
+      announce('复核历史 CSV 已开始下载。');
+    } catch (error) {
+      alertIn('review-history-alert', readable(error), exportReviewHistoryCsv, '重试复核历史导出');
+    } finally {
+      state.exportingReviewHistory = false;
+      updateControls();
+    }
+  }
+
   function adoptAudit(data, args = null) {
     stopPolling();
     state.audit = { issues: [], warnings: [], completed_modules: [], status: 'queued', ...data };
@@ -823,6 +852,10 @@
   }
   function reviewSummaryRowText(row) {
     return `${row.rule} · ${row.reviewed}/${row.total} · 确认 ${row.confirmed} · 误报 ${row.false_positive}`;
+  }
+  function reviewHistoryExportFilename(auditId) {
+    const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
+    return `localguard-review-history-${safe}.csv`;
   }
   function shouldApplyReviewSummary(auditId, seq,
                                     currentAuditId = state.audit?.audit_id,
@@ -1826,6 +1859,7 @@
   $('clear-filters').addEventListener('click', clearIssueFilters);
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);
+  $('export-review-history').addEventListener('click', exportReviewHistoryCsv);
   $('compare-summary').addEventListener('click', (event) => {
     const button = event.target.closest('[data-compare-group]');
     if (!button || !state.comparison) return;

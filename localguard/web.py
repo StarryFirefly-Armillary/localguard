@@ -74,6 +74,8 @@ CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
               'reviewed_at', 'reviewer')
 COMPARISON_CSV_FIELDS = ('group', 'issue_id', 'rule_id', 'scanner', 'path', 'line',
                          'severity', 'review_status')
+REVIEW_HISTORY_CSV_FIELDS = ('audit_id', 'time', 'issue_id', 'rule_id', 'scanner',
+                             'path', 'line', 'decision', 'reviewer')
 CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
 
 
@@ -280,6 +282,31 @@ def create_app(config: Config | None = None):
         # Advisory quality metrics from past human reviews. No findings are
         # suppressed by these numbers; they only inform the user.
         return registry.store.triage_accuracy()
+
+    @app.get('/api/audits/{audit_id}/review-history/export.csv')
+    async def export_review_history(audit_id: str, request: Request):
+        registry.store.get(audit_id, session(request))
+        records = registry.store.review_history(audit_id, limit=None)
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer, lineterminator='\r\n')
+        writer.writerow(REVIEW_HISTORY_CSV_FIELDS)
+        for record in records:
+            entry = review_history_entry(record, record.get('time', 0))
+            writer.writerow([
+                csv_cell(audit_id),
+                csv_cell(entry['time']),
+                csv_cell(record.get('issue_id')),
+                csv_cell(entry['rule_id']),
+                csv_cell(record.get('scanner')),
+                csv_cell(entry['path']),
+                csv_cell(entry['line']),
+                csv_cell(entry['decision']),
+                csv_cell(entry['reviewer']),
+            ])
+        content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
+        return Response(content, media_type='text/csv', headers={
+            'Content-Disposition': f'attachment; filename="localguard-review-history-{audit_id}.csv"'
+        })
 
     @app.get('/api/audits/{audit_id}/review-summary')
     async def review_summary_endpoint(audit_id: str, request: Request):
