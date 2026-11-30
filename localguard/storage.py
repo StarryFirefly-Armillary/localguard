@@ -298,12 +298,22 @@ class Store:
 
         Used by the UI to reconnect to in-flight/recent audits after a page
         reload. Deliberately excludes full findings — call get()/get_audit_status
-        for the complete, validated report.
+        for the complete, validated report. Completed audits also carry a
+        review-progress snapshot limited to issue IDs still present in the
+        stored result; running/queued audits intentionally omit it.
         """
         with self.connect() as db:
             rows = db.execute(
                 'SELECT id, state, created, result FROM jobs WHERE session=? ORDER BY created DESC LIMIT ?',
                 (session, int(limit))).fetchall()
+            review_map = {}
+            if rows:
+                placeholders = ','.join('?' for _ in rows)
+                audit_ids = [row['id'] for row in rows]
+                for review_row in db.execute(
+                        f'SELECT audit_id,issue_id,decision FROM reviews '
+                        f'WHERE audit_id IN ({placeholders})', audit_ids):
+                    review_map.setdefault(review_row['audit_id'], []).append(review_row)
         audits = []
         for row in rows:
             try:
@@ -314,14 +324,33 @@ class Store:
             progress = result.get('progress', 0)
             if not isinstance(progress, int):
                 progress = 0
-            audits.append({
+            issues = result.get('issues', [])
+            issue_ids = {issue.get('id') for issue in issues
+                         if isinstance(issue, dict) and isinstance(issue.get('id'), str)}
+            item = {
                 'audit_id': row['id'],
                 'status': row['state'],
                 'target': target if isinstance(target, str) else '',
                 'progress': progress,
-                'issue_count': len(result.get('issues', [])),
+                'issue_count': len(issues),
                 'created': int(row['created']),
-            })
+            }
+            if row['state'] == 'completed':
+                counts = {'review_total': len(issue_ids), 'reviewed': 0,
+                          'confirmed': 0, 'false_positive': 0}
+                seen = set()
+                for review_row in review_map.get(row['id'], []):
+                    issue_id = review_row['issue_id']
+                    decision = review_row['decision']
+                    if issue_id not in issue_ids or issue_id in seen:
+                        continue
+                    if decision not in ('confirmed', 'false_positive'):
+                        continue
+                    seen.add(issue_id)
+                    counts[decision] += 1
+                    counts['reviewed'] += 1
+                item.update(counts)
+            audits.append(item)
         return audits
 
     def review_history(self, audit_id, issue_id=None, limit=200, latest=False):

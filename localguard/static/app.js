@@ -474,18 +474,38 @@
     }
   }
 
+  function recentAuditProgress(item) {
+    const total = Number(item?.review_total);
+    const reviewed = Number(item?.reviewed);
+    if (!Number.isInteger(total) || total < 0 || !Number.isInteger(reviewed) || reviewed < 0) return '';
+    return `已复核 ${reviewed}/${total}`;
+  }
+
+  function recentAuditLabel(item) {
+    const parts = [
+      text(item?.status, '任务'),
+      text(item?.target, '').split(/[\\/]/).pop() || '目标',
+      text(item?.audit_id).slice(0, 8),
+    ];
+    const progress = recentAuditProgress(item);
+    if (progress) parts.push(progress);
+    return parts.join(' · ');
+  }
+
   function renderRecentAudits(audits) {
     const select = $('resume-select');
     const rows = Array.isArray(audits) ? audits : [];
+    const previousResume = select.value;
+    const previousBase = $('compare-base')?.value;
+    const previousCurrent = $('compare-current')?.value;
     select.replaceChildren(...rows.map((item) => {
       const option = document.createElement('option');
       option.value = text(item.audit_id);
-      const label = text(item.status, '任务');
-      const target = text(item.target, '').split(/[\\/]/).pop() || '目标';
-      option.textContent = `${label} · ${target} · ${text(item.audit_id).slice(0, 8)}`;
+      option.textContent = recentAuditLabel(item);
       return option;
     }));
     $('resume-row').hidden = rows.length === 0;
+    if (rows.some((item) => text(item.audit_id) === previousResume)) select.value = previousResume;
     state.compareAudits = rows;
     const base = $('compare-base');
     const current = $('compare-current');
@@ -493,18 +513,14 @@
     const options = rows.map((item) => {
       const option = document.createElement('option');
       option.value = text(item.audit_id);
-      const target = text(item.target, '').split(/[\\/]/).pop() || '目标';
-      option.textContent = `${text(item.status, '任务')} · ${target} · ${text(item.audit_id).slice(0, 8)}`;
+      option.textContent = recentAuditLabel(item);
       return option;
     });
     base.replaceChildren(...options.map((option) => option.cloneNode(true)));
     current.replaceChildren(...options.map((option) => option.cloneNode(true)));
-    if (rows.length >= 2) {
-      base.value = text(rows[1].audit_id);
-      current.value = text(rows[0].audit_id);
-    } else if (rows.length === 1) {
-      current.value = text(rows[0].audit_id);
-    }
+    const ids = rows.map((item) => text(item.audit_id));
+    base.value = ids.includes(previousBase) ? previousBase : (ids[1] || '');
+    current.value = ids.includes(previousCurrent) ? previousCurrent : (ids[0] || '');
     $('compare-run').disabled = rows.length < 2 || !state.ready;
   }
 
@@ -1362,6 +1378,7 @@
       if (state.ready) pollLogs();  // reflect the human_review audit-log entry
       loadReviewSummary();
       loadAuditReviewHistory();
+      loadRecentAudits({ autoResume: false });
     } catch (error) {
       if (state.audit?.audit_id === auditId) state.reviewErrors.set(issueId, `${readable(error)} 可再次点击复核按钮重试。`);
     } finally {
@@ -1443,6 +1460,7 @@
       if (state.ready) pollLogs();
       loadReviewSummary();
       loadAuditReviewHistory();
+      loadRecentAudits({ autoResume: false });
     } catch (error) {
       if (state.audit?.audit_id === auditId) alertIn('batch-alert', readable(error));
     } finally {

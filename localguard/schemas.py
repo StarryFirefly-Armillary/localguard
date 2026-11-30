@@ -170,7 +170,9 @@ TOOLS = {
         'List the most recent audits owned by this client session, newest first, for reconnecting after a page reload. Example limit=10. Returns lightweight summaries (audit_id, status, target, progress, issue counts) without full findings; call get_audit_status for a specific audit to retrieve validated issues.',
         obj({'limit': integer(1, 50)}, []),
         obj({'audits': array(obj({'audit_id': ID, 'status': string(), 'target': string(),
-                                  'progress': integer(), 'issue_count': integer(), 'created': integer(0, 2000000000)},
+                                  'progress': integer(), 'issue_count': integer(), 'created': integer(0, 2000000000),
+                                  'review_total': integer(), 'reviewed': integer(),
+                                  'confirmed': integer(), 'false_positive': integer()},
                                  ['audit_id', 'status', 'target', 'progress', 'issue_count']), 50)},
             ['audits'])),
     'compare_audits': tool(

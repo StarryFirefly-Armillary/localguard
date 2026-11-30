@@ -1610,3 +1610,158 @@ def test_ui_review_activity_ignores_out_of_order_promises():
     assert result['final'] == 1
     assert result['firstLine'].startswith('2026-11-30T03:00:00Z · session-new · confirmed · lg.rule.new')
     assert result['seq'] == 2
+
+
+def test_recent_review_progress_filters_invalid_and_deleted_issues(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    audit_id = seed_audit(registry, sid, target, [
+        summary_issue('a' * 32, 'lg.rule.a'),
+        summary_issue('b' * 32, 'lg.rule.b'),
+        summary_issue('c' * 32, 'lg.rule.c'),
+    ])
+    registry.store.review(audit_id, sid, 'a' * 32, 'confirmed')
+    with sqlite3.connect(registry.store.path) as db:
+        # Legacy metadata-free decision still counts for a current issue.
+        db.execute('INSERT INTO reviews(audit_id,issue_id,decision) VALUES(?,?,?)',
+                   (audit_id, 'b' * 32, 'false_positive'))
+        # Invalid status and deleted issue must not pollute counts.
+        db.execute('INSERT INTO reviews(audit_id,issue_id,decision) VALUES(?,?,?)',
+                   (audit_id, 'c' * 32, 'conflicting'))
+        db.execute('INSERT INTO reviews(audit_id,issue_id,decision) VALUES(?,?,?)',
+                   (audit_id, 'z' * 32, 'confirmed'))
+
+    item = next(row for row in registry.store.recent(sid)
+                if row['audit_id'] == audit_id)
+    assert item['review_total'] == 3
+    assert item['reviewed'] == 2
+    assert item['confirmed'] == 1
+    assert item['false_positive'] == 1
+    assert all(row['audit_id'] != audit_id for row in registry.store.recent('other-session'))
+
+
+def test_recent_review_progress_empty_and_running(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    empty_id = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    empty = next(row for row in registry.store.recent(sid)
+                 if row['audit_id'] == empty_id)
+    assert empty['review_total'] == 1
+    assert empty['reviewed'] == 0
+    assert empty['confirmed'] == 0
+    assert empty['false_positive'] == 0
+
+    running_id = seed_audit(registry, sid, target, [summary_issue('b' * 32, 'lg.rule')])
+    registry.store.review(running_id, sid, 'b' * 32, 'confirmed')
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running_id,))
+    running = next(row for row in registry.store.recent(sid)
+                   if row['audit_id'] == running_id)
+    assert running['status'] == 'running'
+    assert not any(key in running for key in
+                   ('review_total', 'reviewed', 'confirmed', 'false_positive'))
+
+
+def test_ui_recent_audit_progress_label():
+    result = run_ui('''
+      return {
+        partial: recentAuditProgress({review_total: 5, reviewed: 2}),
+        full: recentAuditProgress({review_total: 3, reviewed: 3}),
+        running: recentAuditProgress({status: 'running'}),
+        label: recentAuditLabel({
+          status: 'completed', target: 'C:/work/中文/repo', audit_id: 'abcdef1234567890',
+          review_total: 5, reviewed: 2
+        })
+      };
+    ''')
+    assert result == {
+        'partial': '已复核 2/5',
+        'full': '已复核 3/3',
+        'running': '',
+        'label': 'completed · repo · abcdef12 · 已复核 2/5',
+    }
+
+
+def test_ui_render_recent_audits_preserves_selection():
+    result = run_ui('''
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {
+            value: '', hidden: false, items: [],
+            replaceChildren(...items) { this.items = items; }
+          };
+          return elements[id];
+        },
+        createElement: () => ({
+          value: '', textContent: '',
+          cloneNode() { return {value: this.value, textContent: this.textContent}; }
+        })
+      };
+      $('resume-select').value = 'bbbb';
+      $('compare-base').value = 'aaaa';
+      $('compare-current').value = 'bbbb';
+      state.ready = true;
+      renderRecentAudits([
+        {audit_id: 'aaaa', status: 'completed', target: 'C:/repo', review_total: 3, reviewed: 0},
+        {audit_id: 'bbbb', status: 'completed', target: 'C:/repo', review_total: 3, reviewed: 2}
+      ]);
+      return {
+        resume: $('resume-select').value,
+        resumeLabel: $('resume-select').items[1].textContent,
+        base: $('compare-base').value,
+        current: $('compare-current').value,
+        baseLabel: $('compare-base').items[0].textContent
+      };
+    ''')
+    assert result == {
+        'resume': 'bbbb',
+        'resumeLabel': 'completed · repo · bbbb · 已复核 2/3',
+        'base': 'aaaa',
+        'current': 'bbbb',
+        'baseLabel': 'completed · repo · aaaa · 已复核 0/3',
+    }
+
+
+def test_registry_list_audits_schema_accepts_review_progress(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    completed = seed_audit(registry, sid, target, [
+        summary_issue('a' * 32, 'lg.rule.a'), summary_issue('b' * 32, 'lg.rule.b')])
+    registry.store.review(completed, sid, 'a' * 32, 'confirmed')
+    running = seed_audit(registry, sid, target, [summary_issue('c' * 32, 'lg.rule.c')])
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running,))
+
+    response = asyncio.run(registry.call('list_audits', {'limit': 10}, sid, 'test'))
+    assert response['isError'] is False, response.get('error')
+    audits = {item['audit_id']: item for item in response['data']['audits']}
+    done = audits[completed]
+    assert done['review_total'] == 2
+    assert done['reviewed'] == 1
+    assert done['confirmed'] == 1
+    assert done['false_positive'] == 0
+    assert not any(key in audits[running] for key in
+                   ('review_total', 'reviewed', 'confirmed', 'false_positive'))
+
+
+def test_web_list_audits_schema_accepts_review_progress(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    completed = seed_audit(registry, sid, target, [summary_issue('a' * 32, 'lg.rule')])
+    registry.store.review(completed, sid, 'a' * 32, 'false_positive')
+    running = seed_audit(registry, sid, target, [summary_issue('b' * 32, 'lg.rule')])
+    with sqlite3.connect(registry.store.path) as db:
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (running,))
+
+    response = client.post('/api/tools/list_audits', json={'limit': 10})
+    assert response.status_code == 200
+    body = response.json()
+    assert body['isError'] is False, body.get('error')
+    audits = {item['audit_id']: item for item in body['data']['audits']}
+    done = audits[completed]
+    assert done['reviewed'] == 1
+    assert done['false_positive'] == 1
+    assert done['confirmed'] == 0
+    assert not any(key in audits[running] for key in
+                   ('review_total', 'reviewed', 'confirmed', 'false_positive'))
