@@ -2010,3 +2010,177 @@ def test_claim_skips_corrupt_running_and_claims_next_queued(tmp_path, bad_result
     assert bad[0] == 'failed'
     assert json.loads(bad[1])['error'] == 'Audit worker stopped. Submit a new audit.'
     assert queued[0] == 'running'
+
+
+def post_compare_filtered_export(client, base, current, issue_ids, **kwargs):
+    return client.post('/api/audits/compare/export', json={
+        'base_audit_id': base, 'current_audit_id': current, 'issue_ids': issue_ids,
+    }, **kwargs)
+
+
+def test_compare_filtered_export_subset_keeps_group_order(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target,
+                      [compare_export_issue('a' * 32), compare_export_issue('b' * 32)])
+    current = seed_audit(registry, sid, target,
+                         [compare_export_issue('b' * 32), compare_export_issue('c' * 32)])
+    registry.store.review(current, sid, 'b' * 32, 'confirmed')
+
+    response = post_compare_filtered_export(
+        client, base, current, ['c' * 32, 'b' * 32, 'a' * 32])
+    assert response.status_code == 200
+    assert response.headers['X-Filtered-Count'] == '3'
+    assert response.content.startswith(b'\xef\xbb\xbf')
+    assert b'\r\n' in response.content
+    rows = list(csv.reader(io.StringIO(response.content.decode('utf-8-sig'), newline='')))
+    assert rows[0] == list(COMPARISON_CSV_FIELDS)
+    assert [(row[0], row[1]) for row in rows[1:]] == [
+        ('added', 'c' * 32), ('removed', 'a' * 32), ('unchanged', 'b' * 32)]
+    assert rows[-1][-2:] == ['unreviewed', 'confirmed']
+
+
+def test_compare_filtered_export_escapes_formulas_and_hides_source(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    tricky_path = '+C:/src/中文,新/订单\n详情.py'
+    base = seed_audit(registry, sid, target, [compare_export_issue('a' * 32)])
+    current = seed_audit(registry, sid, target, [compare_export_issue(
+        'c' * 32, '=cmd|rule', tricky_path, '@sev')])
+
+    response = post_compare_filtered_export(client, base, current, ['c' * 32])
+    assert response.status_code == 200
+    rows = list(csv.reader(io.StringIO(response.text, newline='')))
+    added = rows[1]
+    assert added[2] == "'=cmd|rule"
+    assert added[4] == "'" + tricky_path
+    assert added[6] == "'@sev"
+    for forbidden in ('SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT', 'SECRET_TOKEN_DO_NOT_EXPORT',
+                      'RAW_SCANNER_PAYLOAD_SECRET'):
+        assert forbidden not in response.text
+
+
+def test_compare_filtered_export_rejects_bad_requests(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target, [compare_issue('a' * 32)])
+    current = seed_audit(registry, sid, target, [compare_issue('c' * 32)])
+    foreign = seed_audit(registry, 'other-session', target, [compare_issue('a' * 32)])
+    other_target = seed_audit(registry, sid, str(Path(target) / 'other'),
+                              [compare_issue('a' * 32)])
+
+    empty = post_compare_filtered_export(client, base, current, [])
+    assert empty.status_code == 400
+    assert 'non-empty list' in empty.json()['error']
+    unknown = post_compare_filtered_export(client, base, current, ['unknown'])
+    assert unknown.status_code == 400
+    assert 'Unknown issue_id' in unknown.json()['error']
+    foreign_response = post_compare_filtered_export(client, base, foreign, ['a' * 32])
+    assert foreign_response.status_code == 400
+    assert 'Unknown audit_id for this session' in foreign_response.json()['error']
+    different_target = post_compare_filtered_export(client, base, other_target, ['a' * 32])
+    assert different_target.status_code == 400
+    assert 'different targets' in different_target.json()['error']
+    bad_csrf = post_compare_filtered_export(
+        client, base, current, ['a' * 32], headers={'x-csrf-token': ''})
+    assert bad_csrf.status_code == 403
+    assert 'CSRF' in bad_csrf.json()['error']
+
+
+def test_ui_filtered_compare_export_controls():
+    result = run_ui('''
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 1, issues: [{issue_id: 'a'}]},
+        removed: {count: 0, issues: []},
+        unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareStatusChangedOnly = false;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      const button = {disabled: true};
+      const base = {value: 'base-1'};
+      const current = {value: 'current-1'};
+      globalThis.document = {getElementById: (id) => (
+        id === 'compare-base' ? base : id === 'compare-current' ? current : button)};
+      updateCompareFilterExport();
+      const shown = button.disabled;
+      state.compareFilter = 'nomatch';
+      updateCompareFilterExport();
+      const filtered = button.disabled;
+      state.compareFilter = '';
+      state.exportingFilteredCompareCsv = true;
+      updateCompareFilterExport();
+      const exporting = button.disabled;
+      return {
+        shown, filtered, exporting,
+        filename: compareFilteredExportFilename('abcdef123456', 'fedcba654321')
+      };
+    ''')
+    assert result == {
+        'shown': False,
+        'filtered': True,
+        'exporting': True,
+        'filename': 'localguard-compare-abcdef12-fedcba65-filtered.csv',
+    }
+
+
+def test_ui_filtered_compare_export_requires_matching_audits():
+    result = run_ui('''
+      return (async () => {
+        const elements = {};
+        const makeElement = () => ({
+          hidden: false, textContent: '', value: '', checked: false, items: [],
+          replaceChildren() { this.items = []; },
+          append(item) { this.items.push(item); },
+          addEventListener() {}
+        });
+        globalThis.document = {
+          getElementById: (id) => {
+            if (!elements[id]) elements[id] = makeElement();
+            return elements[id];
+          },
+          createElement: (tag) => ({tag, className: '', textContent: '', addEventListener() {}})
+        };
+        document.getElementById('compare-base').value = 'base-1';
+        document.getElementById('compare-current').value = 'current-1';
+        state.comparison = {
+          base_audit_id: 'base-1', current_audit_id: 'current-1',
+          added: {count: 1, issues: [{issue_id: 'a'}]},
+          removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+        };
+        state.compareGroup = 'added';
+        state.compareFilter = '';
+        state.compareStatusChangedOnly = false;
+        state.ready = true;
+        state.comparing = false;
+        state.exportingCompareCsv = false;
+        state.exportingFilteredCompareCsv = false;
+        let requests = 0;
+        request = async () => { requests += 1; return {blob: {}}; };
+
+        updateCompareFilterExport();
+        const matched = document.getElementById('compare-filter-export').disabled;
+        document.getElementById('compare-base').value = 'other';
+        updateCompareFilterExport();
+        const switched = document.getElementById('compare-filter-export').disabled;
+        await exportFilteredComparisonCsv();
+        return {
+          matched,
+          switched,
+          requests,
+          alert: document.getElementById('compare-alert').items
+            .map((item) => item.textContent).join(' ')
+        };
+      })();
+    ''')
+    assert result == {
+        'matched': False,
+        'switched': True,
+        'requests': 0,
+        'alert': '审计选择已变化，请重新对比',
+    }

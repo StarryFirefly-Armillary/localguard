@@ -27,7 +27,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
-    compareFilter: '', compareStatusChangedOnly: false,
+    compareFilter: '', compareStatusChangedOnly: false, exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
@@ -682,9 +682,9 @@
     $('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';
     syncCompareFilterControls();
     const all = compareItems(result, state.compareGroup);
-    const items = filteredCompareItems(result, state.compareGroup,
-      state.compareFilter, state.compareStatusChangedOnly);
+    const items = visibleCompareItems();
     $('compare-filter-count').textContent = compareFilterCount(all.length, items.length);
+    updateCompareFilterExport();
     list.replaceChildren(...items.map((item) => node('li', 'mono', compareFindingLine(item))));
     if (!all.length) list.append(node('li', 'muted', '当前分组为空。'));
     else if (!items.length) list.append(node('li', 'muted', '没有匹配的对比结果。'));
@@ -699,6 +699,7 @@
     if (base === current) { alertIn('compare-alert', '基准审计与当前审计不能相同。'); return; }
     state.comparing = true;
     $('compare-run').disabled = true;
+    updateCompareFilterExport();
     alertIn('compare-alert', '');
     try {
       const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);
@@ -712,6 +713,7 @@
     } finally {
       state.comparing = false;
       $('compare-run').disabled = state.compareAudits.length < 2;
+      updateCompareFilterExport();
     }
   }
 
@@ -743,6 +745,50 @@
     } finally {
       state.exportingCompareCsv = false;
       $('compare-export').disabled = false;
+    }
+  }
+
+  async function exportFilteredComparisonCsv() {
+    if (!state.ready || state.exportingFilteredCompareCsv || state.exportingCompareCsv || state.comparing) return;
+    const items = visibleCompareItems();
+    if (!items.length) return;
+    const base = text($('compare-base')?.value);
+    const current = text($('compare-current')?.value);
+    if (!base || !current) { alertIn('compare-alert', '请选择基准审计和当前审计。'); return; }
+    if (base === current) { alertIn('compare-alert', '基准审计与当前审计不能相同。'); return; }
+    if (!compareSelectionMatches()) {
+      alertIn('compare-alert', '审计选择已变化，请重新对比');
+      return;
+    }
+    state.exportingFilteredCompareCsv = true;
+    updateCompareFilterExport();
+    alertIn('compare-alert', '');
+    try {
+      const result = await request('/api/audits/compare/export', {
+        method: 'POST',
+        body: {
+          base_audit_id: base,
+          current_audit_id: current,
+          issue_ids: items.map((item) => item.issue_id),
+        },
+        blob: true,
+      });
+      if (!result.blob) throw new ApiError('筛选对比 CSV 接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      anchor.download = compareFilteredExportFilename(base, current);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      alertIn('compare-alert', '筛选对比 CSV 已交给浏览器下载。');
+      announce('筛选对比 CSV 已开始下载。');
+    } catch (error) {
+      alertIn('compare-alert', readable(error), exportFilteredComparisonCsv, '重试筛选对比 CSV 导出');
+    } finally {
+      state.exportingFilteredCompareCsv = false;
+      updateCompareFilterExport();
     }
   }
 
@@ -1024,6 +1070,24 @@
         .some((field) => text(item?.[field]).toLowerCase().includes(needle));
     });
   }
+  function visibleCompareItems() {
+    return filteredCompareItems(state.comparison, state.compareGroup,
+      state.compareFilter, state.compareStatusChangedOnly);
+  }
+  function compareSelectionMatches() {
+    const base = text($('compare-base')?.value);
+    const current = text($('compare-current')?.value);
+    return Boolean(state.comparison && base && current
+      && base === text(state.comparison.base_audit_id)
+      && current === text(state.comparison.current_audit_id));
+  }
+  function updateCompareFilterExport() {
+    const button = $('compare-filter-export');
+    if (!button) return;
+    button.disabled = !state.comparison || !state.ready || state.comparing
+      || state.exportingCompareCsv || state.exportingFilteredCompareCsv
+      || !compareSelectionMatches() || visibleCompareItems().length === 0;
+  }
   function compareFilterCount(total, shown) {
     return `显示 ${shown} / ${total} 条`;
   }
@@ -1042,6 +1106,9 @@
   function compareExportFilename(base, current) {
     const safe = (value) => text(value, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'audit';
     return `localguard-compare-${safe(base)}-${safe(current)}.csv`;
+  }
+  function compareFilteredExportFilename(base, current) {
+    return compareExportFilename(base, current).replace(/\.csv$/, '-filtered.csv');
   }
 
   function moduleItems() {
@@ -2074,6 +2141,7 @@
     renderComparison();
   });
   $('compare-filter-clear').addEventListener('click', () => resetCompareFilters());
+  $('compare-filter-export').addEventListener('click', exportFilteredComparisonCsv);
   $('compare-base').addEventListener('change', () => resetCompareFilters());
   $('compare-current').addEventListener('change', () => resetCompareFilters());
   $('select-all-issues').addEventListener('change', (event) => {

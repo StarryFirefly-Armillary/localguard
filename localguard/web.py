@@ -86,6 +86,21 @@ def csv_cell(value: object) -> str:
     return text
 
 
+def comparison_csv_row(group: str, item: dict) -> list:
+    return [
+        csv_cell(group),
+        csv_cell(item.get('issue_id')),
+        csv_cell(item.get('rule_id')),
+        csv_cell(item.get('scanner')),
+        csv_cell(item.get('path')),
+        csv_cell(item.get('line')),
+        csv_cell(item.get('severity')),
+        csv_cell(item.get('review_status')),
+        csv_cell(item.get('base_review_status')),
+        csv_cell(item.get('current_review_status')),
+    ]
+
+
 def review_history_entry(payload: dict, fallback_time: float) -> dict:
     timestamp = payload.get('time', fallback_time)
     try:
@@ -357,21 +372,52 @@ def create_app(config: Config | None = None):
         writer.writerow(COMPARISON_CSV_FIELDS)
         for group in ('added', 'removed', 'unchanged'):
             for item in comparison[group]['issues']:
-                writer.writerow([
-                    csv_cell(group),
-                    csv_cell(item.get('issue_id')),
-                    csv_cell(item.get('rule_id')),
-                    csv_cell(item.get('scanner')),
-                    csv_cell(item.get('path')),
-                    csv_cell(item.get('line')),
-                    csv_cell(item.get('severity')),
-                    csv_cell(item.get('review_status')),
-                    csv_cell(item.get('base_review_status')),
-                    csv_cell(item.get('current_review_status')),
-                ])
+                writer.writerow(comparison_csv_row(group, item))
         content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
         return Response(content, media_type='text/csv', headers={
             'Content-Disposition': f'attachment; filename="localguard-compare-{base[:8]}-{current[:8]}.csv"'
+        })
+
+    @app.post('/api/audits/compare/export')
+    async def compare_export_filtered(request: Request):
+        sid = session(request)
+        data = await request.json()
+        if not isinstance(data, dict):
+            raise ValueError('Request body must be a JSON object')
+        base = str(data.get('base_audit_id') or '').strip()
+        current = str(data.get('current_audit_id') or '').strip()
+        if not base or not current:
+            raise ValueError('base_audit_id and current_audit_id are required')
+        issue_ids = data.get('issue_ids')
+        if not isinstance(issue_ids, list) or not issue_ids:
+            raise ValueError('issue_ids must be a non-empty list')
+        if any(not isinstance(issue_id, str) or not issue_id for issue_id in issue_ids):
+            raise ValueError('Each issue_id must be a non-empty string')
+        base_result = registry.store.get(base, sid)
+        current_result = registry.store.get(current, sid)
+        comparison = compare_audit_results(base_result, current_result)
+        known = {item.get('issue_id')
+                 for group in ('added', 'removed', 'unchanged')
+                 for item in comparison[group]['issues']}
+        unknown = [issue_id for issue_id in issue_ids if issue_id not in known]
+        if unknown:
+            raise ValueError(f'Unknown issue_id: {unknown[0]}')
+        requested = set(issue_ids)
+        buffer = io.StringIO(newline='')
+        writer = csv.writer(buffer, lineterminator='\r\n')
+        writer.writerow(COMPARISON_CSV_FIELDS)
+        written = 0
+        for group in ('added', 'removed', 'unchanged'):
+            for item in comparison[group]['issues']:
+                if item.get('issue_id') not in requested:
+                    continue
+                writer.writerow(comparison_csv_row(group, item))
+                written += 1
+        content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
+        return Response(content, media_type='text/csv', headers={
+            'Content-Disposition': (f'attachment; filename="localguard-compare-'
+                                    f'{base[:8]}-{current[:8]}-filtered.csv"'),
+            'X-Filtered-Count': str(written),
         })
 
     @app.get('/api/audits/compare')
