@@ -2,6 +2,13 @@ from __future__ import annotations
 
 from .engine import finding_log_fields
 
+REVIEW_STATUSES = ('confirmed', 'false_positive', 'unreviewed')
+
+
+def normalized_review_status(issue: dict) -> str:
+    status = issue.get('review')
+    return status if status in REVIEW_STATUSES else 'unreviewed'
+
 
 def comparison_finding(issue: dict) -> dict:
     """Metadata-only projection of a finding; never includes source or raw payload."""
@@ -13,7 +20,7 @@ def comparison_finding(issue: dict) -> dict:
         'path': identity.get('path'),
         'line': identity.get('line'),
         'severity': issue.get('severity'),
-        'review_status': issue.get('review') or 'unreviewed',
+        'review_status': normalized_review_status(issue),
     }
 
 
@@ -24,7 +31,15 @@ def compare_findings(base: dict, current: dict) -> dict:
     current_ids = {issue.get('id') for issue in current_issues}
     added = [comparison_finding(issue) for issue in current_issues if issue.get('id') not in base_ids]
     removed = [comparison_finding(issue) for issue in base_issues if issue.get('id') not in current_ids]
-    unchanged = [comparison_finding(issue) for issue in current_issues if issue.get('id') in base_ids]
+    base_by_id = {issue.get('id'): issue for issue in base_issues}
+    unchanged = []
+    for issue in current_issues:
+        if issue.get('id') not in base_ids:
+            continue
+        finding = comparison_finding(issue)
+        finding['base_review_status'] = normalized_review_status(base_by_id[issue['id']])
+        finding['current_review_status'] = finding['review_status']
+        unchanged.append(finding)
     return {
         'added': {'count': len(added), 'issues': added},
         'removed': {'count': len(removed), 'issues': removed},

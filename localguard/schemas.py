@@ -36,6 +36,7 @@ COMPARISON_FINDING = obj({
     'issue_id': NULLABLE_STRING, 'rule_id': NULLABLE_STRING, 'scanner': NULLABLE_STRING,
     'path': NULLABLE_STRING, 'line': NULLABLE_LINE, 'severity': NULLABLE_STRING,
     'review_status': string(),
+    'base_review_status': string(), 'current_review_status': string(),
 }, ['issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status'])
 COMPARISON_GROUP = obj({'count': integer(0), 'issues': array(COMPARISON_FINDING, 10000)},
                        ['count', 'issues'])
@@ -176,7 +177,7 @@ TOOLS = {
                                  ['audit_id', 'status', 'target', 'progress', 'issue_count']), 50)},
             ['audits'])),
     'compare_audits': tool(
-        'Compare two audits owned by this client session and the same target. Example base_audit_id=32-character lowercase hex,current_audit_id=32-character lowercase hex. Returns only metadata counts and details for added, removed and unchanged findings (issue_id, rule_id, scanner, path, line, severity, review_status); never source snippets, secrets or raw scanner payloads.',
+        'Compare two audits owned by this client session and the same target. Example base_audit_id=32-character lowercase hex,current_audit_id=32-character lowercase hex. Returns only metadata counts and details for added, removed and unchanged findings (issue_id, rule_id, scanner, path, line, severity, review_status; unchanged findings may also include base_review_status and current_review_status); never source snippets, secrets or raw scanner payloads.',
         obj({'base_audit_id': ID, 'current_audit_id': ID}, ['base_audit_id', 'current_audit_id']),
         COMPARISON),
     'doctor': tool(

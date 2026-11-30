@@ -78,7 +78,12 @@ def test_compare_audits_tool_schema_is_metadata_only():
     finding = output['properties']['added']['properties']['issues']['items']
     assert finding['additionalProperties'] is False
     assert set(finding['properties']) == {
-        'issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status'}
+        'issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status',
+        'base_review_status', 'current_review_status'}
+    assert finding['required'] == [
+        'issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status']
+    assert 'base_review_status' not in finding['required']
+    assert 'current_review_status' not in finding['required']
 
 
 def test_doctor_tool_schema_describes_readonly_probe_guidance():

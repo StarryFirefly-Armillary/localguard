@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localguard import diagnostics
+from localguard.audit_compare import compare_findings
 from localguard.config import Config
 from localguard.model import LocalModel, ModelUnavailable
 from localguard.web import (COMPARISON_CSV_FIELDS, CSV_FIELDS,
@@ -833,12 +834,17 @@ def test_compare_audits_reports_three_paths_without_source(chat_client):
     assert unchanged['line'] == 1
     assert unchanged['severity'] == 'high'
     assert unchanged['review_status'] == 'confirmed'
+    assert unchanged['base_review_status'] == 'unreviewed'
+    assert unchanged['current_review_status'] == 'confirmed'
     for forbidden in ('SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT', 'SECRET_TOKEN_DO_NOT_EXPORT',
                       'RAW_SCANNER_PAYLOAD_SECRET'):
         assert forbidden not in response.text
-    for item in body['added']['issues'] + body['removed']['issues'] + body['unchanged']['issues']:
+    for item in body['added']['issues'] + body['removed']['issues']:
         assert set(item) == {'issue_id', 'rule_id', 'scanner', 'path', 'line',
                              'severity', 'review_status'}
+    assert set(unchanged) == {'issue_id', 'rule_id', 'scanner', 'path', 'line',
+                              'severity', 'review_status', 'base_review_status',
+                              'current_review_status'}
 
 
 def test_compare_audits_rejects_bad_inputs(chat_client):
@@ -882,9 +888,66 @@ def test_ui_compare_helpers():
       };
     ''')
     assert result['summary'] == '新增 1 · 已解决 0 · 持续 1'
-    assert result['line'] == 'a · lg.rule · semgrep · src/a.py:7 · high · unreviewed'
+    assert result['line'] == 'a · lg.rule · semgrep · src/a.py:7 · high · 待复核'
     assert result['added'] == 1
     assert result['removed'] == 0
+
+
+def test_ui_compare_review_transition_line():
+    result = run_ui('''
+      const item = {
+        issue_id: 'b', rule_id: 'lg.rule', scanner: 'semgrep', path: 'src/b.py', line: 2,
+        severity: 'high', review_status: 'confirmed',
+        base_review_status: 'unreviewed', current_review_status: 'confirmed'
+      };
+      const same = {...item, base_review_status: 'confirmed'};
+      return {changed: compareFindingLine(item), same: compareFindingLine(same)};
+    ''')
+    assert result['changed'] == 'b · lg.rule · semgrep · src/b.py:2 · high · 待复核 → 已确认'
+    assert result['same'] == 'b · lg.rule · semgrep · src/b.py:2 · high · 已确认'
+
+
+def test_compare_findings_normalizes_invalid_review_status():
+    base = {'issues': [
+        compare_issue('a' * 32), compare_issue('b' * 32), compare_issue('c' * 32)]}
+    current = {'issues': [
+        {**compare_issue('a' * 32), 'review': 'confirmed'},
+        {**compare_issue('b' * 32), 'review': 'confirmed'},
+        {**compare_issue('c' * 32), 'review': 'bogus'}]}
+    base['issues'][1]['review'] = 'confirmed'
+    base['issues'][2]['review'] = 'bogus'
+
+    result = compare_findings(base, current)
+    by_id = {item['issue_id']: item for item in result['unchanged']['issues']}
+    assert by_id['a' * 32]['base_review_status'] == 'unreviewed'
+    assert by_id['a' * 32]['current_review_status'] == 'confirmed'
+    assert by_id['b' * 32]['base_review_status'] == 'confirmed'
+    assert by_id['b' * 32]['current_review_status'] == 'confirmed'
+    assert by_id['c' * 32]['base_review_status'] == 'unreviewed'
+    assert by_id['c' * 32]['current_review_status'] == 'unreviewed'
+    assert by_id['c' * 32]['review_status'] == 'unreviewed'
+    assert not any('base_review_status' in item for item in result['added']['issues'])
+    assert not any('base_review_status' in item for item in result['removed']['issues'])
+
+
+def test_registry_compare_audits_schema_with_review_transition(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    base = seed_audit(registry, sid, target, [compare_issue('a' * 32), compare_issue('b' * 32)])
+    current = seed_audit(registry, sid, target,
+                         [compare_issue('b' * 32), compare_issue('c' * 32)])
+    registry.store.review(base, sid, 'b' * 32, 'false_positive')
+    registry.store.review(current, sid, 'b' * 32, 'confirmed')
+
+    response = asyncio.run(registry.call('compare_audits', {
+        'base_audit_id': base, 'current_audit_id': current}, sid, 'test'))
+    assert response['isError'] is False, response.get('error')
+    unchanged = response['data']['unchanged']['issues'][0]
+    assert unchanged['issue_id'] == 'b' * 32
+    assert unchanged['base_review_status'] == 'false_positive'
+    assert unchanged['current_review_status'] == 'confirmed'
+    assert unchanged['review_status'] == 'confirmed'
+    assert 'SECRET_SOURCE_SNIPPET_DO_NOT_EXPORT' not in json.dumps(response, ensure_ascii=False)
 
 
 def compare_export_issue(issue_id, rule_id=None, path=None, severity=None):
@@ -908,6 +971,7 @@ def test_compare_export_csv_merges_groups_with_safe_fields(chat_client):
         compare_export_issue('b' * 32),
         compare_export_issue('c' * 32, '=cmd|rule', tricky_path, '@sev'),
     ])
+    registry.store.review(current, sid, 'b' * 32, 'confirmed')
 
     response = client.get('/api/audits/compare/export', params={'base': base, 'current': current})
     assert response.status_code == 200
@@ -915,9 +979,13 @@ def test_compare_export_csv_merges_groups_with_safe_fields(chat_client):
     assert raw.startswith(b'\xef\xbb\xbf')
     assert b'\r\n' in raw
     rows = list(csv.reader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
+    assert COMPARISON_CSV_FIELDS[-2:] == ('base_review_status', 'current_review_status')
     assert rows[0] == list(COMPARISON_CSV_FIELDS)
     assert len(rows) == 4
     assert [row[0] for row in rows[1:]] == ['added', 'removed', 'unchanged']
+    assert rows[1][-2:] == ['', '']
+    assert rows[2][-2:] == ['', '']
+    assert rows[3][-2:] == ['unreviewed', 'confirmed']
     added = rows[1]
     assert added[1] == 'c' * 32
     assert added[2] == "'=cmd|rule"

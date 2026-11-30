@@ -73,7 +73,7 @@ CSV_FIELDS = ('issue_id', 'rule_id', 'scanner', 'engine', 'path', 'line',
               'severity', 'category', 'cwe', 'review_status', 'triage_verdict', 'review_note',
               'reviewed_at', 'reviewer')
 COMPARISON_CSV_FIELDS = ('group', 'issue_id', 'rule_id', 'scanner', 'path', 'line',
-                         'severity', 'review_status')
+                         'severity', 'review_status', 'base_review_status', 'current_review_status')
 REVIEW_HISTORY_CSV_FIELDS = ('audit_id', 'time', 'issue_id', 'rule_id', 'scanner',
                              'path', 'line', 'decision', 'reviewer')
 CSV_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r', '\n')
@@ -366,6 +366,8 @@ def create_app(config: Config | None = None):
                     csv_cell(item.get('line')),
                     csv_cell(item.get('severity')),
                     csv_cell(item.get('review_status')),
+                    csv_cell(item.get('base_review_status')),
+                    csv_cell(item.get('current_review_status')),
                 ])
         content = ('\ufeff' + buffer.getvalue()).encode('utf-8')
         return Response(content, media_type='text/csv', headers={

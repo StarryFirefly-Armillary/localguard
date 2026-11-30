@@ -976,11 +976,20 @@
   function compareSummaryText(result) {
     return `新增 ${Number(result?.added?.count || 0)} · 已解决 ${Number(result?.removed?.count || 0)} · 持续 ${Number(result?.unchanged?.count || 0)}`;
   }
+  function reviewStatusLabel(value, fallback = '待复核') {
+    const labels = {unreviewed: '待复核', confirmed: '已确认', false_positive: '误报'};
+    return labels[value] || fallback;
+  }
   function compareFindingLine(item) {
     const location = item?.path ? `${text(item.path)}:${text(item.line, '?')}` : '无定位';
+    const current = item?.current_review_status || item?.review_status;
+    const base = item?.base_review_status;
+    const status = base && base !== current
+      ? `${reviewStatusLabel(base)} → ${reviewStatusLabel(current)}`
+      : reviewStatusLabel(current);
     return [text(item?.issue_id, '未知 ID'), text(item?.rule_id, '无规则'),
       text(item?.scanner, '无扫描器'), location, text(item?.severity, '未知严重度'),
-      text(item?.review_status, '待复核')].join(' · ');
+      status].join(' · ');
   }
   function compareItems(result, group) {
     const values = result?.[group]?.issues;
