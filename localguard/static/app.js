@@ -27,6 +27,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
+    compareFilter: '', compareStatusChangedOnly: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
@@ -519,8 +520,13 @@
     base.replaceChildren(...options.map((option) => option.cloneNode(true)));
     current.replaceChildren(...options.map((option) => option.cloneNode(true)));
     const ids = rows.map((item) => text(item.audit_id));
-    base.value = ids.includes(previousBase) ? previousBase : (ids[1] || '');
-    current.value = ids.includes(previousCurrent) ? previousCurrent : (ids[0] || '');
+    const nextBase = ids.includes(previousBase) ? previousBase : (ids[1] || '');
+    const nextCurrent = ids.includes(previousCurrent) ? previousCurrent : (ids[0] || '');
+    base.value = nextBase;
+    current.value = nextCurrent;
+    if ((previousBase || '') !== nextBase || (previousCurrent || '') !== nextCurrent) {
+      resetCompareFilters();
+    }
     $('compare-run').disabled = rows.length < 2 || !state.ready;
   }
 
@@ -663,7 +669,8 @@
     const result = state.comparison;
     const summary = $('compare-summary');
     const list = $('compare-list');
-    if (!result || !summary || !list) return;
+    const filters = $('compare-filters');
+    if (!result || !summary || !list || !filters) return;
     summary.hidden = false;
     summary.querySelectorAll('[data-compare-group]').forEach((button) => {
       const group = button.dataset.compareGroup;
@@ -671,9 +678,16 @@
       if (badge) badge.textContent = String(Number(result[group]?.count || 0));
       button.setAttribute('aria-pressed', String(group === state.compareGroup));
     });
-    const items = compareItems(result, state.compareGroup);
+    filters.hidden = false;
+    $('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';
+    syncCompareFilterControls();
+    const all = compareItems(result, state.compareGroup);
+    const items = filteredCompareItems(result, state.compareGroup,
+      state.compareFilter, state.compareStatusChangedOnly);
+    $('compare-filter-count').textContent = compareFilterCount(all.length, items.length);
     list.replaceChildren(...items.map((item) => node('li', 'mono', compareFindingLine(item))));
-    if (!items.length) list.append(node('li', 'muted', '当前分组为空。'));
+    if (!all.length) list.append(node('li', 'muted', '当前分组为空。'));
+    else if (!items.length) list.append(node('li', 'muted', '没有匹配的对比结果。'));
     list.hidden = false;
   }
 
@@ -690,6 +704,7 @@
       const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);
       state.comparison = result;
       state.compareGroup = 'added';
+      resetCompareFilters(false);
       renderComparison();
       announce(`审计对比完成：${compareSummaryText(result)}。`);
     } catch (error) {
@@ -994,6 +1009,35 @@
   function compareItems(result, group) {
     const values = result?.[group]?.issues;
     return Array.isArray(values) ? values : [];
+  }
+  function compareReviewChanged(item) {
+    const base = item?.base_review_status;
+    const current = item?.current_review_status;
+    return Boolean(base && current && base !== current);
+  }
+  function filteredCompareItems(result, group, query = '', changedOnly = false) {
+    const needle = text(query).trim().toLowerCase();
+    return compareItems(result, group).filter((item) => {
+      if (group === 'unchanged' && changedOnly && !compareReviewChanged(item)) return false;
+      if (!needle) return true;
+      return ['issue_id', 'rule_id', 'scanner', 'path']
+        .some((field) => text(item?.[field]).toLowerCase().includes(needle));
+    });
+  }
+  function compareFilterCount(total, shown) {
+    return `显示 ${shown} / ${total} 条`;
+  }
+  function syncCompareFilterControls() {
+    const input = $('compare-filter');
+    const checkbox = $('compare-status-change');
+    if (input) input.value = state.compareFilter;
+    if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
+  }
+  function resetCompareFilters(render = true) {
+    state.compareFilter = '';
+    state.compareStatusChangedOnly = false;
+    syncCompareFilterControls();
+    if (render) renderComparison();
   }
   function compareExportFilename(base, current) {
     const safe = (value) => text(value, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'audit';
@@ -2018,8 +2062,20 @@
     const button = event.target.closest('[data-compare-group]');
     if (!button || !state.comparison) return;
     state.compareGroup = button.dataset.compareGroup;
+    resetCompareFilters(false);
     renderComparison();
   });
+  $('compare-filter').addEventListener('input', (event) => {
+    state.compareFilter = event.target.value;
+    renderComparison();
+  });
+  $('compare-status-change').addEventListener('change', (event) => {
+    state.compareStatusChangedOnly = event.target.checked;
+    renderComparison();
+  });
+  $('compare-filter-clear').addEventListener('click', () => resetCompareFilters());
+  $('compare-base').addEventListener('change', () => resetCompareFilters());
+  $('compare-current').addEventListener('change', () => resetCompareFilters());
   $('select-all-issues').addEventListener('change', (event) => {
     if (!state.visibleIssueIds?.length) return;
     state.visibleIssueIds.forEach((id) => {

@@ -1853,3 +1853,94 @@ def test_web_list_audits_schema_accepts_review_progress(chat_client):
     assert done['confirmed'] == 0
     assert not any(key in audits[running] for key in
                    ('review_total', 'reviewed', 'confirmed', 'false_positive'))
+
+
+def test_ui_compare_filter_helpers():
+    result = run_ui('''
+      const data = {
+        added: {count: 1, issues: [{
+          issue_id: 'AAA111', rule_id: 'Lg.Rule', scanner: 'Semgrep', path: 'src/A.py'
+        }]},
+        removed: {count: 0, issues: []},
+        unchanged: {count: 2, issues: [
+          {issue_id: 'b', rule_id: 'lg.b', scanner: 'gitleaks', path: 'src/b.py',
+           base_review_status: 'unreviewed', current_review_status: 'confirmed'},
+          {issue_id: 'c', rule_id: 'lg.c', scanner: 'semgrep', path: 'src/c.py',
+           base_review_status: 'confirmed', current_review_status: 'confirmed'}
+        ]}
+      };
+      return {
+        byId: filteredCompareItems(data, 'added', 'aaa111', false).length,
+        byRule: filteredCompareItems(data, 'added', 'rule', false).length,
+        byScanner: filteredCompareItems(data, 'added', 'SEMGREP', false).length,
+        byPath: filteredCompareItems(data, 'added', 'src/a', false).length,
+        changed: filteredCompareItems(data, 'unchanged', '', true).map((item) => item.issue_id),
+        all: filteredCompareItems(data, 'unchanged', '', false).map((item) => item.issue_id),
+        count: compareFilterCount(3, 1)
+      };
+    ''')
+    assert result == {
+        'byId': 1, 'byRule': 1, 'byScanner': 1, 'byPath': 1,
+        'changed': ['b'], 'all': ['b', 'c'], 'count': '显示 1 / 3 条',
+    }
+
+
+def test_ui_compare_filter_render_and_reset():
+    result = run_ui('''
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {
+            hidden: false, textContent: '', items: [], value: '', checked: false,
+            querySelectorAll: () => [],
+            append(item) { this.items.push(item); },
+            replaceChildren(...items) { this.items = items; }
+          };
+          return elements[id];
+        },
+        createElement: (tag) => ({tag, className: '', textContent: ''})
+      };
+      state.comparison = {
+        added: {count: 0, issues: []},
+        removed: {count: 0, issues: []},
+        unchanged: {count: 1, issues: [{
+          issue_id: 'b', rule_id: 'lg.b', scanner: 'semgrep', path: 'src/b.py',
+          severity: 'high', review_status: 'confirmed',
+          base_review_status: 'confirmed', current_review_status: 'confirmed'
+        }]}
+      };
+      state.compareGroup = 'unchanged';
+      state.compareFilter = 'nomatch';
+      state.compareStatusChangedOnly = true;
+      renderComparison();
+      const unchanged = {
+        count: document.getElementById('compare-filter-count').textContent,
+        lines: document.getElementById('compare-list').items.map((item) => item.textContent),
+        statusLabelHidden: document.getElementById('compare-status-change-label').hidden
+      };
+      state.compareGroup = 'added';
+      renderComparison();
+      const addedStatusLabelHidden = document.getElementById('compare-status-change-label').hidden;
+      state.compareFilter = 'src/b';
+      state.compareStatusChangedOnly = true;
+      resetCompareFilters(false);
+      return {
+        unchanged,
+        addedStatusLabelHidden,
+        reset: {
+          filter: state.compareFilter,
+          changedOnly: state.compareStatusChangedOnly,
+          input: document.getElementById('compare-filter').value,
+          checkbox: document.getElementById('compare-status-change').checked
+        }
+      };
+    ''')
+    assert result['unchanged'] == {
+        'count': '显示 0 / 1 条',
+        'lines': ['没有匹配的对比结果。'],
+        'statusLabelHidden': False,
+    }
+    assert result['addedStatusLabelHidden'] is True
+    assert result['reset'] == {
+        'filter': '', 'changedOnly': False, 'input': '', 'checkbox': False,
+    }
