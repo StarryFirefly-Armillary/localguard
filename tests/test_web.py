@@ -1329,3 +1329,70 @@ def test_review_history_export_is_unbounded_and_ordered(chat_client):
     bounded = client.get(f'/api/audits/{audit_id}/review-history')
     assert bounded.status_code == 200
     assert len(bounded.json()['history']) == 200
+
+
+def test_ui_review_summary_scanner_rows():
+    result = run_ui('''
+      const summary = {
+        by_scanner: {
+          'semgrep': {total: 3, reviewed: 2, unreviewed: 1, confirmed: 1, false_positive: 1},
+          'patterns': {total: 2, reviewed: 0, unreviewed: 2, confirmed: 0, false_positive: 0}
+        }
+      };
+      const rows = reviewSummaryScannerRows(summary);
+      return {names: rows.map((row) => row.scanner),
+              texts: rows.map((row) => reviewSummaryRowText(row))};
+    ''')
+    assert result['names'] == ['patterns', 'semgrep']
+    assert result['texts'] == [
+        'patterns · 0/2 · 确认 0 · 误报 0',
+        'semgrep · 2/3 · 确认 1 · 误报 1',
+    ]
+
+
+def test_ui_review_summary_view_switch_and_refresh():
+    result = run_ui('''
+      const elements = {
+        'review-summary': {hidden: false},
+        'review-progress': {value: 0},
+        'review-progress-label': {textContent: ''},
+        'review-view-rule': {setAttribute(name, value) { this[name] = value; }},
+        'review-view-scanner': {setAttribute(name, value) { this[name] = value; }},
+        'review-summary-rules': {items: [], replaceChildren(...items) { this.items = items; }}
+      };
+      globalThis.document = {
+        getElementById: (id) => elements[id],
+        createElement: (tag) => ({tag, className: '', textContent: ''})
+      };
+      const summary = {
+        overall: {total: 2, reviewed: 1, unreviewed: 1, confirmed: 1, false_positive: 0},
+        by_rule: {'lg.rule': {total: 2, reviewed: 1, unreviewed: 1,
+                              confirmed: 1, false_positive: 0}},
+        by_scanner: {'semgrep': {total: 2, reviewed: 1, unreviewed: 1,
+                                 confirmed: 1, false_positive: 0}}
+      };
+      state.reviewSummary = summary;
+      state.reviewView = 'rule';
+      renderReviewSummary();
+      const initial = elements['review-summary-rules'].items.map((item) => item.textContent);
+      setReviewView('scanner');
+      const switched = elements['review-summary-rules'].items.map((item) => item.textContent);
+      const aria = elements['review-view-scanner']['aria-pressed'];
+      const ruleAria = elements['review-view-rule']['aria-pressed'];
+      state.reviewSummary = {
+        ...summary,
+        by_scanner: {'semgrep': {total: 2, reviewed: 2, unreviewed: 0,
+                                 confirmed: 1, false_positive: 1}}
+      };
+      renderReviewSummary();
+      const refreshed = elements['review-summary-rules'].items.map((item) => item.textContent);
+      return {initial, switched, aria, ruleAria, refreshed, view: state.reviewView};
+    ''')
+    assert result == {
+        'initial': ['lg.rule · 1/2 · 确认 1 · 误报 0'],
+        'switched': ['semgrep · 1/2 · 确认 1 · 误报 0'],
+        'aria': 'true',
+        'ruleAria': 'false',
+        'refreshed': ['semgrep · 2/2 · 确认 1 · 误报 1'],
+        'view': 'scanner',
+    }

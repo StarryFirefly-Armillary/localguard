@@ -20,7 +20,7 @@
     severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
-    reviewSummary: null, reviewSummarySeq: 0, exportingReviewHistory: false,
+    reviewSummary: null, reviewSummarySeq: 0, reviewView: 'rule', exportingReviewHistory: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
@@ -533,8 +533,18 @@
     const percent = reviewSummaryPercent(summary);
     $('review-progress').value = percent;
     $('review-progress-label').textContent = `${Number(overall.reviewed || 0)}/${Number(overall.total || 0)} · ${percent}%`;
-    $('review-summary-rules').replaceChildren(...reviewSummaryRuleRows(summary).map((row) =>
+    $('review-view-rule').setAttribute('aria-pressed', String(state.reviewView !== 'scanner'));
+    $('review-view-scanner').setAttribute('aria-pressed', String(state.reviewView === 'scanner'));
+    const rows = state.reviewView === 'scanner'
+      ? reviewSummaryScannerRows(summary) : reviewSummaryRuleRows(summary);
+    $('review-summary-rules').replaceChildren(...rows.map((row) =>
       node('li', '', reviewSummaryRowText(row))));
+  }
+
+  function setReviewView(view) {
+    if (view !== 'rule' && view !== 'scanner') return;
+    state.reviewView = view;
+    renderReviewSummary();
   }
 
   async function loadReviewSummary() {
@@ -684,6 +694,7 @@
     state.reviewHistory.clear();
     state.reviewHistoryLoading.clear();
     state.reviewSummary = null;
+    state.reviewView = 'rule';
     state.reviewSummarySeq += 1;
     state.noteDrafts.clear();
     state.selectedIssues.clear();
@@ -845,13 +856,19 @@
     if (!overall || !Number(overall.total)) return 0;
     return Math.round(Number(overall.reviewed || 0) / Number(overall.total) * 100);
   }
-  function reviewSummaryRuleRows(summary) {
-    return Object.entries(summary?.by_rule || {})
+  function reviewSummaryRows(summary, view = 'rule') {
+    const byScanner = view === 'scanner';
+    const groups = byScanner ? summary?.by_scanner : summary?.by_rule;
+    const key = byScanner ? 'scanner' : 'rule';
+    return Object.entries(groups || {})
       .sort(([left], [right]) => left.localeCompare(right))
-      .map(([rule, counts]) => ({ rule, ...counts }));
+      .map(([name, counts]) => ({ [key]: name, ...counts }));
   }
+  function reviewSummaryRuleRows(summary) { return reviewSummaryRows(summary, 'rule'); }
+  function reviewSummaryScannerRows(summary) { return reviewSummaryRows(summary, 'scanner'); }
   function reviewSummaryRowText(row) {
-    return `${row.rule} · ${row.reviewed}/${row.total} · 确认 ${row.confirmed} · 误报 ${row.false_positive}`;
+    const name = row.scanner ?? row.rule ?? '未知';
+    return `${name} · ${row.reviewed}/${row.total} · 确认 ${row.confirmed} · 误报 ${row.false_positive}`;
   }
   function reviewHistoryExportFilename(auditId) {
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
@@ -1860,6 +1877,8 @@
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);
   $('export-review-history').addEventListener('click', exportReviewHistoryCsv);
+  $('review-view-rule').addEventListener('click', () => setReviewView('rule'));
+  $('review-view-scanner').addEventListener('click', () => setReviewView('scanner'));
   $('compare-summary').addEventListener('click', (event) => {
     const button = event.target.closest('[data-compare-group]');
     if (!button || !state.comparison) return;

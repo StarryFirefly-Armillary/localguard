@@ -159,7 +159,7 @@
           <span><small>待复核</small><strong id="stat-unreviewed">—</strong></span>
           <span><small>模块</small><strong id="stat-modules">—</strong></span>
         </div>
-        <div id="review-summary" class="review-summary" hidden><div class="review-summary-head"><strong>复核进度</strong><span id="review-progress-label">—</span></div><progress id="review-progress" max="100" value="0" aria-label="人工复核进度"></progress><ul id="review-summary-rules"></ul><button id="export-review-history" class="button text-button" type="button" disabled>导出复核历史</button><div id="review-history-alert" class="inline-alert" role="alert" hidden></div></div>
+        <div id="review-summary" class="review-summary" hidden><div class="review-summary-head"><strong>复核进度</strong><span id="review-progress-label">—</span></div><progress id="review-progress" max="100" value="0" aria-label="人工复核进度"></progress><div class="review-summary-tabs" role="group" aria-label="复核进度分组"><button id="review-view-rule" type="button" aria-pressed="true">按规则</button><button id="review-view-scanner" type="button" aria-pressed="false">按扫描器</button></div><ul id="review-summary-rules"></ul><button id="export-review-history" class="button text-button" type="button" disabled>导出复核历史</button><div id="review-history-alert" class="inline-alert" role="alert" hidden></div></div>
         <div class="status-progress"><progress id="audit-progress" max="100" value="0" aria-label="审查进度"></progress><span id="progress-label">—</span></div>
         <span id="stat-total-note" class="visually-hidden">等待审查</span><span id="stat-review-note" class="visually-hidden">尚无审查结果</span>
       </section>
