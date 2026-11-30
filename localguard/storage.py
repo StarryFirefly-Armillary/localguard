@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager, contextmanager
 import hashlib
 import json
+import math
 from pathlib import Path
 import os
 import sqlite3
@@ -16,9 +17,15 @@ from .schemas import rule_id_from_evidence
 
 
 def alive(pid, started):
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    if isinstance(started, bool) or not isinstance(started, (int, float)):
+        return False
+    if not math.isfinite(started) or started <= 0 or started > time.time() + 5:
+        return False
     try:
         return abs(psutil.Process(pid).create_time() - started) < 1
-    except psutil.Error:
+    except (psutil.Error, OSError, TypeError, ValueError):
         return False
 
 
@@ -224,7 +231,12 @@ class Store:
             for row in running:
                 if alive(row['pid'], row['started']):
                     return None
-                result = json.loads(row['result'])
+                try:
+                    result = json.loads(row['result'])
+                except (TypeError, ValueError):
+                    result = {}
+                if not isinstance(result, dict):
+                    result = {}
                 result.update(status='failed',error='Audit worker stopped. Submit a new audit.',queue_position=0)
                 db.execute('UPDATE jobs SET state=?,result=? WHERE id=?', ('failed',json.dumps(result),row['id']))
             row = db.execute("SELECT * FROM jobs WHERE state='queued' AND configuration=? ORDER BY created LIMIT 1", (self.configuration,)).fetchone()

@@ -22,6 +22,7 @@ from localguard import diagnostics
 from localguard.audit_compare import compare_findings
 from localguard.config import Config
 from localguard.model import LocalModel, ModelUnavailable
+from localguard.storage import Store, alive
 from localguard.web import (COMPARISON_CSV_FIELDS, CSV_FIELDS,
                             REVIEW_HISTORY_CSV_FIELDS, create_app, csv_cell)
 
@@ -1956,3 +1957,56 @@ def test_ui_compare_filter_render_and_reset():
     assert result['reset'] == {
         'filter': '', 'changedOnly': False, 'input': '', 'checkbox': False,
     }
+
+
+def test_alive_rejects_invalid_process_fields():
+    now = time.time()
+    assert alive(None, None) is False
+    assert alive(True, now) is False
+    assert alive(os.getpid(), True) is False
+    assert alive(os.getpid(), float('inf')) is False
+    assert alive('123', now) is False
+    assert alive(0, now) is False
+    assert alive(-1, now) is False
+    assert alive(os.getpid(), 'not-a-time') is False
+    assert alive(os.getpid(), 0) is False
+    assert alive(os.getpid(), -1.5) is False
+    assert alive(os.getpid(), float('nan')) is False
+    assert alive(os.getpid(), now + 60) is False
+
+
+def test_alive_keeps_live_and_dead_pid_behavior():
+    process = psutil.Process()
+    assert alive(os.getpid(), process.create_time()) is True
+    assert alive(999_999_997, time.time()) is False
+
+
+@pytest.mark.parametrize('bad_result', ['{not-json', '[]', 'null'])
+def test_claim_skips_corrupt_running_and_claims_next_queued(tmp_path, bad_result):
+    directory = tmp_path / 'claim-store'
+    directory.mkdir()
+    store = Store(directory)
+    now = time.time()
+    with sqlite3.connect(store.path) as db:
+        db.execute(
+            'INSERT INTO jobs(id,session,created,state,args,result,pid,started,configuration) '
+            'VALUES(?,?,?,?,?,?,NULL,NULL,?)',
+            ('bad-running', 'session', now, 'running', '{}',
+             bad_result, store.configuration))
+        db.execute(
+            'INSERT INTO jobs(id,session,created,state,args,result,pid,started,configuration) '
+            'VALUES(?,?,?,?,?,?,NULL,NULL,?)',
+            ('next-queued', 'session', now + 1, 'queued', '{}',
+             json.dumps({'audit_id': 'next-queued', 'status': 'queued'}), store.configuration))
+
+    claimed = store.claim()
+    assert claimed is not None
+    assert claimed['id'] == 'next-queued'
+    with sqlite3.connect(store.path) as db:
+        bad = db.execute('SELECT state, result FROM jobs WHERE id=?',
+                         ('bad-running',)).fetchone()
+        queued = db.execute('SELECT state FROM jobs WHERE id=?',
+                            ('next-queued',)).fetchone()
+    assert bad[0] == 'failed'
+    assert json.loads(bad[1])['error'] == 'Audit worker stopped. Submit a new audit.'
+    assert queued[0] == 'running'
