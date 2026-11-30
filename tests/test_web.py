@@ -11,6 +11,7 @@ import sqlite3
 import subprocess
 import time
 from types import SimpleNamespace
+import uuid
 
 import pytest
 from fastapi.testclient import TestClient
@@ -406,8 +407,8 @@ def test_diagnostics_view_model_uses_probe_state_not_os_access():
 
 
 def seed_audit(registry, session, target, issues):
-    queued = registry.store.enqueue(session, {'target': str(target)})
-    audit_id = queued['audit_id']
+    audit_id = uuid.uuid4().hex
+    args = {'target': str(target)}
     payload = {
         'audit_id': audit_id, 'status': 'completed', 'queue_position': 0,
         'progress': 100, 'completed_modules': [], 'issues': issues,
@@ -415,9 +416,28 @@ def seed_audit(registry, session, target, issues):
         'root': str(target), 'model_tier': 'rules',
     }
     with sqlite3.connect(registry.store.path) as db:
-        db.execute('UPDATE jobs SET state=?, result=? WHERE id=?',
-                   ('completed', json.dumps(payload, ensure_ascii=False), audit_id))
+        db.execute(
+            'INSERT INTO jobs(id, session, created, state, args, result, pid, started, configuration) '
+            'VALUES(?,?,?,?,?,?,NULL,NULL,?)',
+            (audit_id, session, time.time(), 'completed', json.dumps(args),
+             json.dumps(payload, ensure_ascii=False), registry.store.configuration))
     return audit_id
+
+
+def test_seed_audit_is_completed_and_not_claimable(chat_client):
+    client, registry, target, _ = chat_client
+    sid = client.cookies.get('localguard_session')
+    issues = [batch_review_issue('a' * 32), batch_review_issue('b' * 32)]
+    audit_id = seed_audit(registry, sid, target, issues)
+
+    assert registry.store.claim() is None
+    result = registry.store.get(audit_id, sid)
+    assert result['status'] == 'completed'
+    assert [issue['id'] for issue in result['issues']] == ['a' * 32, 'b' * 32]
+    with sqlite3.connect(registry.store.path) as db:
+        row = db.execute('SELECT state, configuration FROM jobs WHERE id=?',
+                         (audit_id,)).fetchone()
+    assert row == ('completed', registry.store.configuration)
 
 
 def csv_issue():
