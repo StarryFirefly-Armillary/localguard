@@ -1877,11 +1877,11 @@ def test_ui_compare_filter_helpers():
         removed: {count: 0, issues: []},
         unchanged: {count: 2, issues: [
           {issue_id: 'b', rule_id: 'lg.b', scanner: 'gitleaks', path: 'src/b.py',
-           severity: 'high', base_review_status: 'unreviewed',
-           current_review_status: 'confirmed'},
+           severity: 'high', review_status: 'unreviewed',
+           base_review_status: 'unreviewed', current_review_status: 'confirmed'},
           {issue_id: 'c', rule_id: 'lg.c', scanner: 'semgrep', path: 'src/c.py',
-           severity: 'low', base_review_status: 'confirmed',
-           current_review_status: 'confirmed'}
+           severity: 'low', review_status: 'confirmed',
+           base_review_status: 'confirmed', current_review_status: 'confirmed'}
         ]}
       };
       return {
@@ -1893,15 +1893,18 @@ def test_ui_compare_filter_helpers():
         all: filteredCompareItems(data, 'unchanged', '', false).map((item) => item.issue_id),
         bySeverity: filteredCompareItems(data, 'unchanged', '', false, 'high')
           .map((item) => item.issue_id),
-        combined: filteredCompareItems(data, 'unchanged', 'src/b', true, 'high')
+        combined: filteredCompareItems(data, 'unchanged', 'src/b', true, 'high', 'unreviewed')
           .map((item) => item.issue_id),
-        count: compareFilterCount(3, 2, 1)
+        byReviewStatus: filteredCompareItems(data, 'unchanged', '', false, 'all', 'confirmed')
+          .map((item) => item.issue_id),
+        count: compareFilterCount(3, 2, 1, 1)
       };
     ''')
     assert result == {
         'byId': 1, 'byRule': 1, 'byScanner': 1, 'byPath': 1,
         'changed': ['b'], 'all': ['b', 'c'], 'bySeverity': ['b'], 'combined': ['b'],
-        'count': '总数 3 / 严重度 2 / 可见 1',
+        'byReviewStatus': ['c'],
+        'count': '总数 3 / 严重度 2 / 复核状态 1 / 可见 1',
     }
 
 
@@ -1938,6 +1941,7 @@ def test_ui_compare_filter_render_and_reset():
       state.compareGroup = 'unchanged';
       state.compareFilter = 'nomatch';
       state.compareSeverity = 'high';
+      state.compareReviewStatus = 'confirmed';
       state.compareStatusChangedOnly = true;
       renderComparison();
       const unchanged = {
@@ -1950,6 +1954,7 @@ def test_ui_compare_filter_render_and_reset():
       const addedStatusLabelHidden = document.getElementById('compare-status-change-label').hidden;
       state.compareFilter = 'src/b';
       state.compareSeverity = 'low';
+      state.compareReviewStatus = 'false_positive';
       state.compareStatusChangedOnly = true;
       resetCompareFilters(false);
       return {
@@ -1958,22 +1963,24 @@ def test_ui_compare_filter_render_and_reset():
         reset: {
           filter: state.compareFilter,
           severity: state.compareSeverity,
+          reviewStatus: state.compareReviewStatus,
           changedOnly: state.compareStatusChangedOnly,
           input: document.getElementById('compare-filter').value,
           severitySelect: document.getElementById('compare-severity-filter').value,
+          reviewStatusSelect: document.getElementById('compare-review-status-filter').value,
           checkbox: document.getElementById('compare-status-change').checked
         }
       };
     ''')
     assert result['unchanged'] == {
-        'count': '总数 1 / 严重度 1 / 可见 0',
+        'count': '总数 1 / 严重度 1 / 复核状态 1 / 可见 0',
         'lines': ['没有匹配的对比结果。'],
         'statusLabelHidden': False,
     }
     assert result['addedStatusLabelHidden'] is True
     assert result['reset'] == {
-        'filter': '', 'severity': 'all', 'changedOnly': False,
-        'input': '', 'severitySelect': 'all', 'checkbox': False,
+        'filter': '', 'severity': 'all', 'reviewStatus': 'all', 'changedOnly': False,
+        'input': '', 'severitySelect': 'all', 'reviewStatusSelect': 'all', 'checkbox': False,
     }
 
 
@@ -2505,6 +2512,107 @@ def test_ui_compare_review_change_count_render_and_filters():
       return {filtered, visibleCount, switched, rerun};
     ''')
     assert result['filtered'] == '复核变化 2'
-    assert result['visibleCount'] == '总数 3 / 严重度 0 / 可见 0'
+    assert result['visibleCount'] == '总数 3 / 严重度 0 / 复核状态 3 / 可见 0'
     assert result['switched'] == '复核变化 2'
     assert result['rerun'] == '复核变化 0'
+
+
+def test_ui_compare_review_status_filter_and_empty_state():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: '', checked: false,
+          hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+          listeners: {},
+          querySelectorAll: () => [],
+          contains(node) { return this.items.includes(node); },
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'compare-list') this.items.push(...children);
+          },
+          replaceChildren(...children) { this.items = children; },
+          setAttribute(name, value) { this.attrs[name] = value; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        el.classList = {toggle() {}};
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      const item = (id, severity, reviewStatus) => ({
+        issue_id: id, path: `C:/src/${id}.py`, line: 1,
+        rule_id: 'lg.rule', scanner: 'semgrep', severity,
+        review_status: reviewStatus
+      });
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 3, issues: [
+          item('a', 'high', 'unreviewed'),
+          item('b', 'high', 'confirmed'),
+          item('c', 'low', 'false_positive')
+        ]},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareStatusChangedOnly = false;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      const snapshot = () => ({
+        count: document.getElementById('compare-filter-count').textContent,
+        lines: document.getElementById('compare-list').items
+          .map((item) => item.children[0]?.textContent || item.textContent),
+        exportDisabled: document.getElementById('compare-filter-export').disabled
+      });
+      renderComparison();
+      const all = snapshot();
+      state.compareReviewStatus = 'false_positive';
+      renderComparison();
+      const falsePositive = snapshot();
+      state.compareReviewStatus = 'confirmed';
+      state.compareFilter = 'no-match';
+      renderComparison();
+      const empty = snapshot();
+      const select = document.getElementById('compare-review-status-filter');
+      resetCompareFilters(false);
+      return {
+        all, falsePositive, empty,
+        reset: {state: state.compareReviewStatus, select: select.value}
+      };
+    ''')
+    assert result['all'] == {
+        'count': '总数 3 / 严重度 3 / 复核状态 3 / 可见 3',
+        'lines': [
+            'a · lg.rule · semgrep · C:/src/a.py:1 · high · 待复核',
+            'b · lg.rule · semgrep · C:/src/b.py:1 · high · 已确认',
+            'c · lg.rule · semgrep · C:/src/c.py:1 · low · 误报',
+        ],
+        'exportDisabled': False,
+    }
+    assert result['falsePositive'] == {
+        'count': '总数 3 / 严重度 3 / 复核状态 1 / 可见 1',
+        'lines': ['c · lg.rule · semgrep · C:/src/c.py:1 · low · 误报'],
+        'exportDisabled': False,
+    }
+    assert result['empty']['count'] == '总数 3 / 严重度 3 / 复核状态 1 / 可见 0'
+    assert result['empty']['lines'] == ['没有匹配的对比结果。']
+    assert result['empty']['exportDisabled'] is True
+    assert result['reset'] == {'state': 'all', 'select': 'all'}

@@ -28,8 +28,9 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
-    compareFilter: '', compareSeverity: 'all', compareStatusChangedOnly: false,
-    compareFocusIndex: -1, exportingFilteredCompareCsv: false,
+    compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
+    compareStatusChangedOnly: false, compareFocusIndex: -1,
+    exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
@@ -690,9 +691,11 @@
     const all = compareItems(result, state.compareGroup);
     const severityItems = filteredCompareItems(result, state.compareGroup,
       '', false, state.compareSeverity);
+    const reviewStatusItems = filteredCompareItems(result, state.compareGroup,
+      '', false, 'all', state.compareReviewStatus);
     const items = visibleCompareItems();
     $('compare-filter-count').textContent = compareFilterCount(
-      all.length, severityItems.length, items.length);
+      all.length, severityItems.length, reviewStatusItems.length, items.length);
     updateCompareFilterExport();
     const focusWasInList = typeof list.contains === 'function'
       && document.activeElement && list.contains(document.activeElement);
@@ -1095,10 +1098,16 @@
     return !severity || severity === 'all'
       || text(item?.severity).toLowerCase() === severity;
   }
-  function filteredCompareItems(result, group, query = '', changedOnly = false, severity = 'all') {
+  function compareReviewStatusMatches(item, reviewStatus) {
+    if (!reviewStatus || reviewStatus === 'all') return true;
+    return text(item?.review_status).toLowerCase() === reviewStatus;
+  }
+  function filteredCompareItems(result, group, query = '', changedOnly = false,
+    severity = 'all', reviewStatus = 'all') {
     const needle = text(query).trim().toLowerCase();
     return compareItems(result, group).filter((item) => {
       if (!compareSeverityMatches(item, severity)) return false;
+      if (!compareReviewStatusMatches(item, reviewStatus)) return false;
       if (group === 'unchanged' && changedOnly && !compareReviewChanged(item)) return false;
       if (!needle) return true;
       return ['issue_id', 'rule_id', 'scanner', 'path']
@@ -1107,7 +1116,8 @@
   }
   function visibleCompareItems() {
     return filteredCompareItems(state.comparison, state.compareGroup,
-      state.compareFilter, state.compareStatusChangedOnly, state.compareSeverity);
+      state.compareFilter, state.compareStatusChangedOnly,
+      state.compareSeverity, state.compareReviewStatus);
   }
   function compareSelectionMatches() {
     const base = text($('compare-base')?.value);
@@ -1123,8 +1133,8 @@
       || state.exportingCompareCsv || state.exportingFilteredCompareCsv
       || !compareSelectionMatches() || visibleCompareItems().length === 0;
   }
-  function compareFilterCount(total, severityMatches, shown) {
-    return `总数 ${total} / 严重度 ${severityMatches} / 可见 ${shown}`;
+  function compareFilterCount(total, severityMatches, reviewStatusMatches, shown) {
+    return `总数 ${total} / 严重度 ${severityMatches} / 复核状态 ${reviewStatusMatches} / 可见 ${shown}`;
   }
   function compareLocationText(item) {
     const path = text(item?.path).trim();
@@ -1211,14 +1221,17 @@
   function syncCompareFilterControls() {
     const input = $('compare-filter');
     const severity = $('compare-severity-filter');
+    const reviewStatus = $('compare-review-status-filter');
     const checkbox = $('compare-status-change');
     if (input) input.value = state.compareFilter;
     if (severity) severity.value = state.compareSeverity;
+    if (reviewStatus) reviewStatus.value = state.compareReviewStatus;
     if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
   }
   function resetCompareFilters(render = true, focusFirst = false) {
     state.compareFilter = '';
     state.compareSeverity = 'all';
+    state.compareReviewStatus = 'all';
     state.compareStatusChangedOnly = false;
     syncCompareFilterControls();
     if (render) renderComparison({ focusFirst });
@@ -2260,6 +2273,10 @@
   $('compare-list').addEventListener('keydown', handleCompareListKeydown);
   $('compare-severity-filter').addEventListener('change', (event) => {
     state.compareSeverity = event.target.value;
+    renderComparison({ focusFirst: true });
+  });
+  $('compare-review-status-filter').addEventListener('change', (event) => {
+    state.compareReviewStatus = event.target.value;
     renderComparison({ focusFirst: true });
   });
   $('compare-status-change').addEventListener('change', (event) => {
