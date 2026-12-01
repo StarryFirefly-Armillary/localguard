@@ -1118,7 +1118,8 @@
   function issueGroupSummaryCsvRows(includeCollapsed = false) {
     const mode = issueGroupMode();
     if (mode === 'flat') return [];
-    const rows = [['分组', '总数', '已复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级']];
+    const auditId = state.audit?.audit_id || '';
+    const rows = [['分组', '分组模式', '审计ID', '总数', '已复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级']];
     groupIssuesBy(visibleIssues(), mode).forEach((group) => {
       if (!includeCollapsed && isIssueGroupCollapsed(issueGroupKey(mode, group.name))) return;
       const items = group.items;
@@ -1126,7 +1127,8 @@
       const decisions = issueGroupDecisionCounts(items);
       const counts = issueGroupSeverityCounts(items);
       rows.push([
-        group.name, progress.total, progress.reviewed, decisions.confirmed, decisions.falsePositive,
+        group.name, mode, auditId, progress.total, progress.reviewed,
+        decisions.confirmed, decisions.falsePositive,
         counts.critical, counts.high, counts.medium, counts.low, counts.info, counts.unknown
       ]);
     });

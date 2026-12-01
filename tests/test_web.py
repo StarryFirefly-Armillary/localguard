@@ -4834,7 +4834,7 @@ def test_ui_group_summary_csv_generation_and_injection():
         id: `issue-${id}`, title: `Finding ${id}`, severity: severityValue, category: 'other',
         review, locations: [{path, line}]
       });
-      state.audit = {status: 'completed', issues: [
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
         issue('a', '+src/a.py', '11', 'critical', 'confirmed'),
         issue('b', '+src/a.py', '12', 'high', 'false_positive'),
         issue('c', 'src,c.py', '13', 'low', 'unreviewed'),
@@ -4854,10 +4854,11 @@ def test_ui_group_summary_csv_generation_and_injection():
     ''')
     assert result['csv'].startswith('\ufeff')
     assert result['csv'].endswith('\r\n')
-    assert result['csv'].split('\r\n')[1] == "'+src/a.py,2,2,1,1,1,1,0,0,0,0"
-    assert result['csv'].split('\r\n')[2] == '"\'=cmd,path",1,0,0,0,0,0,1,0,0,0'
+    assert result['csv'].lstrip('\ufeff').split('\r\n')[0] == '分组,分组模式,审计ID,总数,已复核,确认,误报,严重,高危,中危,低危,提示,未分级'
+    assert result['csv'].split('\r\n')[1] == "'+src/a.py,file,audit-1,2,2,1,1,1,1,0,0,0,0"
+    assert result['csv'].split('\r\n')[2] == '"\'=cmd,path",file,audit-1,1,0,0,0,0,0,1,0,0,0'
     assert 'src,c.py' not in result['csv']
-    assert result['withCollapsed'].split('\r\n')[3] == '"src,c.py",1,0,0,0,0,0,0,1,0,0'
+    assert result['withCollapsed'].split('\r\n')[3] == '"src,c.py",file,audit-1,1,0,0,0,0,0,0,1,0,0'
     assert result['filename'] == 'localguard-group-summary-audit_1-file.csv'
     assert result['cells'] == [
         "'=cmd", "'+cmd", "'-cmd", "'@cmd", "'\tcmd", 'plain', 'a,b', 'a"b'
@@ -4968,8 +4969,8 @@ def test_ui_group_summary_csv_download():
     })();
     ''')
     assert result['content'].startswith('\ufeff')
-    assert 'lg.rule.a,1,0,0,0,0,1,0,0,0,0' in result['content']
-    assert 'lg.rule.b,1,0,0,0,0,0,0,1,0,0' in result['content']
+    assert 'lg.rule.a,rule,audit-1,1,0,0,0,0,1,0,0,0,0' in result['content']
+    assert 'lg.rule.b,rule,audit-1,1,0,0,0,0,0,0,1,0,0' in result['content']
     assert result['type'] == 'text/csv;charset=utf-8'
     assert result['download'] == 'localguard-group-summary-audit-1-rule.csv'
     assert result['clicked'] is True
