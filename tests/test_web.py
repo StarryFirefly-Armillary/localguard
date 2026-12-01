@@ -3461,3 +3461,138 @@ def test_ui_issue_copy_location_button_and_status():
         },
         'disabled': True,
     }
+
+
+def test_ui_issue_bulk_copy_helpers():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({
+        value: 'all', textContent: '', disabled: true, dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        focus() { globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, severity, locations) => ({
+        id, title: `Finding ${id}`, severity, category: 'other', locations
+      });
+      state.audit = {
+        issues: [
+          issue('a', 'high', [{path: 'src/a.py', line: '11'}]),
+          issue('b', 'high', [{path: 'src/b.py', line: ''}]),
+          issue('c', 'low', [{path: 'src/c.py', line: '33'}])
+        ]
+      };
+      state.severity = 'high';
+      const high = visibleIssueLocations();
+      updateIssueBulkCopyButton();
+      const highDisabled = document.getElementById('issue-bulk-copy').disabled;
+      state.severity = 'low';
+      const low = visibleIssueLocations();
+      updateIssueBulkCopyButton();
+      const lowDisabled = document.getElementById('issue-bulk-copy').disabled;
+      state.severity = 'info';
+      const info = visibleIssueLocations();
+      updateIssueBulkCopyButton();
+      const infoDisabled = document.getElementById('issue-bulk-copy').disabled;
+      return {high, highDisabled, low, lowDisabled, info, infoDisabled};
+    ''')
+    assert result == {
+        'high': ['src/a.py:11'], 'highDisabled': False,
+        'low': ['src/c.py:33'], 'lowDisabled': False,
+        'info': [], 'infoDisabled': True,
+    }
+
+
+def test_ui_issue_bulk_copy_status_and_focus():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = () => {
+        const el = {
+          value: 'all', textContent: '', disabled: false, dataset: {}, attrs: {},
+          focus() { globalThis.document.activeElement = this; }
+        };
+        el.classList = {
+          toggle(name, on) { if (on) el.attrs[name] = true; else delete el.attrs[name]; },
+          remove(name) { delete el.attrs[name]; },
+          add(name) { el.attrs[name] = true; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      const copied = [];
+      globalThis.navigator = {
+        clipboard: {writeText: async (value) => { copied.push(value); }}
+      };
+      const issue = (id, severity, locations) => ({
+        id, title: `Finding ${id}`, severity, category: 'other', locations
+      });
+      state.audit = {
+        issues: [
+          issue('a', 'high', [{path: 'src/a.py', line: '11'}]),
+          issue('b', 'high', [{path: 'src/b.py', line: ''}]),
+          issue('c', 'high', [{path: 'src/c.py', line: '33'}])
+        ]
+      };
+      state.severity = 'high';
+      document.getElementById('issue-search').value = '';
+      const button = document.getElementById('issue-bulk-copy');
+      await copyVisibleIssueLocations(button);
+      const success = {
+        copied: copied.slice(),
+        status: document.getElementById('issue-copy-status').textContent,
+        focused: document.activeElement === button
+      };
+      navigator.clipboard.writeText = async () => { throw new Error('secret snippet'); };
+      await copyVisibleIssueLocations(button);
+      const status = document.getElementById('issue-copy-status');
+      const failure = {
+        status: status.textContent,
+        failed: Boolean(status.attrs.error),
+        focused: document.activeElement === button
+      };
+      document.getElementById('issue-search').value = 'not-found';
+      await copyVisibleIssueLocations(button);
+      const empty = {
+        status: document.getElementById('issue-copy-status').textContent,
+        focused: document.activeElement === button
+      };
+      return {success, failure, empty};
+    })();
+    ''')
+    assert result == {
+        'success': {
+            'copied': ['src/a.py:11\nsrc/c.py:33'],
+            'status': '已复制 2 条定位',
+            'focused': True,
+        },
+        'failure': {
+            'status': '复制失败，请检查浏览器剪贴板权限。',
+            'failed': True,
+            'focused': True,
+        },
+        'empty': {
+            'status': '当前没有可复制的有效定位。',
+            'focused': True,
+        },
+    }

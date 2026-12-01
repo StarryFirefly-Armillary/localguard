@@ -1578,6 +1578,44 @@
     });
   }
 
+  function issueFilters() {
+    return {
+      severity: state.severity,
+      review: $('review-filter')?.value,
+      triage: $('triage-filter')?.value,
+      rule_id: $('rule-filter')?.value,
+      scanner: $('scanner-filter')?.value,
+      search: $('issue-search')?.value,
+    };
+  }
+  function visibleIssues() {
+    return filteredFindings(issues(), issueFilters());
+  }
+  function visibleIssueLocations() {
+    return visibleIssues().map(issueCopyLocationText).filter(Boolean);
+  }
+  function updateIssueBulkCopyButton(count = visibleIssues().length) {
+    const button = $('issue-bulk-copy');
+    if (button) button.disabled = count === 0;
+  }
+  async function copyVisibleIssueLocations(button) {
+    const locations = visibleIssueLocations();
+    if (!locations.length) {
+      setIssueCopyStatus('当前没有可复制的有效定位。', true);
+      button.focus({ preventScroll: true });
+      return;
+    }
+    try {
+      if (!navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(locations.join('\n'));
+      setIssueCopyStatus(`已复制 ${locations.length} 条定位`);
+    } catch {
+      setIssueCopyStatus('复制失败，请检查浏览器剪贴板权限。', true);
+    } finally {
+      button.focus({ preventScroll: true });
+    }
+  }
+
   function fillFilterSelect(id, values, allLabel) {
     const select = $(id);
     if (!select) return;
@@ -1606,14 +1644,7 @@
     const focusKey = focus?.dataset?.focusKey;
     const all = issues();
     populateFindingFilters(all);
-    const filtered = filteredFindings(all, {
-      severity: state.severity,
-      review: $('review-filter')?.value,
-      triage: $('triage-filter')?.value,
-      rule_id: $('rule-filter')?.value,
-      scanner: $('scanner-filter')?.value,
-      search: $('issue-search')?.value,
-    });
+    const filtered = filteredFindings(all, issueFilters());
     const knownIds = new Set(all.map((issue) => issue.id));
     [...state.selectedIssues].forEach((id) => { if (!knownIds.has(id)) state.selectedIssues.delete(id); });
     state.visibleIssueIds = filtered.map((issue) => issue.id);
@@ -1626,6 +1657,7 @@
     $('issue-count').textContent = String(all.length);
     $('filtered-count').textContent = String(filtered.length);
     $('selected-count').textContent = String(state.selectedIssues.size);
+    updateIssueBulkCopyButton(filtered.length);
     $('results-note').textContent = state.audit ? `显示 ${filtered.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -2453,6 +2485,9 @@
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
+  $('issue-bulk-copy').addEventListener('click', (event) => {
+    copyVisibleIssueLocations(event.currentTarget);
+  });
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);
   $('export-review-history').addEventListener('click', exportReviewHistoryCsv);
