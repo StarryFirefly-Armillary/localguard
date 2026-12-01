@@ -1625,13 +1625,18 @@
     const stats = issueGroupSeverityStats(items);
     return `${name} · ${progress.total} 条${stats ? ` · ${stats}` : ''} · 已复核 ${progress.reviewed}/${progress.total}`;
   }
+  function issueGroupCollapsedCount(groups, mode = issueGroupMode()) {
+    return groups.filter((group) => isIssueGroupCollapsed(issueGroupKey(mode, group.name))).length;
+  }
   function issueGroupSummaryText() {
     if (issueGroupMode() === 'flat') return '';
-    const groups = groupIssuesBy(visibleIssues(), issueGroupMode());
+    const mode = issueGroupMode();
+    const groups = groupIssuesBy(visibleIssues(), mode);
+    const collapsed = issueGroupCollapsedCount(groups, mode);
     const visible = issueDisplayItems();
     const reviewed = visible.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
     const stats = issueGroupSeverityStats(visible);
-    return `分组 ${groups.length} · 可见 ${visible.length} · 已复核 ${reviewed}${stats ? ` · ${stats}` : ''}`;
+    return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed}${stats ? ` · ${stats}` : ''}`;
   }
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');

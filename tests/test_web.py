@@ -4496,18 +4496,24 @@ def test_ui_issue_group_summary_helper():
       const all = issueGroupSummaryText();
       state.issueCollapsedGroups.add('file:src/a.py');
       const collapsed = issueGroupSummaryText();
+      setAllIssueGroupsCollapsed(false);
+      const expanded = issueGroupSummaryText();
+      state.issueCollapsedGroups.add('rule:lg.rule.a');
+      const modeIsolated = issueGroupSummaryText();
       state.issueCollapsedGroups.clear();
       state.severity = 'high';
       const filtered = issueGroupSummaryText();
       state.severity = 'all';
       state.reviews.set('issue-c', 'confirmed');
       const reviewed = issueGroupSummaryText();
-      return {flat, all, collapsed, filtered, reviewed};
+      return {flat, all, collapsed, expanded, modeIsolated, filtered, reviewed};
     ''')
     assert result == {
         'flat': '',
         'all': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
-        'collapsed': '分组 2 · 可见 1 · 已复核 0 · 高危 1',
+        'collapsed': '分组 2 · 折叠 1 · 可见 1 · 已复核 0 · 高危 1',
+        'expanded': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
+        'modeIsolated': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
         'filtered': '分组 1 · 可见 1 · 已复核 0 · 高危 1',
         'reviewed': '分组 2 · 可见 3 · 已复核 2 · 严重 1 · 高危 1 · 低危 1',
     }
@@ -4596,15 +4602,18 @@ def test_ui_issue_group_summary_render_updates():
       state.issueCollapsedGroups.add('file:src/a.py');
       renderIssues();
       const collapsed = summary();
-      state.issueCollapsedGroups.clear();
+      setAllIssueGroupsCollapsed(false);
+      renderIssues();
+      const expanded = summary();
       state.reviews.set('issue-b', 'false_positive');
       renderIssues();
       const reviewed = summary();
-      return {flat, file, collapsed, reviewed};
+      return {flat, file, collapsed, expanded, reviewed};
     ''')
     assert result == {
         'flat': {'hidden': True, 'text': ''},
         'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 严重 1 · 低危 1'},
-        'collapsed': {'hidden': False, 'text': '分组 1 · 可见 0 · 已复核 0'},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0'},
+        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 严重 1 · 低危 1'},
         'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 严重 1 · 低危 1'},
     }
