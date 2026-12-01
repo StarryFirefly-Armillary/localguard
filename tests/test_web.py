@@ -2422,3 +2422,89 @@ def test_ui_compare_copy_button_focus_and_errors():
         'active': 2,
     }
     assert result['keyboardFromButton'] == 2
+
+
+def test_ui_compare_review_change_count_helper():
+    result = run_ui('''
+      const item = (id, base, current) => ({
+        issue_id: id, base_review_status: base, current_review_status: current
+      });
+      const data = {
+        unchanged: {count: 3, issues: [
+          item('a', 'unreviewed', 'confirmed'),
+          item('b', 'confirmed', 'confirmed'),
+          item('c', 'false_positive', 'confirmed')
+        ]}
+      };
+      return compareReviewChangedCount(data);
+    ''')
+    assert result == 2
+
+
+def test_ui_compare_review_change_count_render_and_filters():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, className: '', textContent: '', value: '', checked: false,
+          hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+          listeners: {},
+          querySelectorAll: () => [],
+          contains(node) { return this.items.includes(node); },
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.items = children; },
+          setAttribute(name, value) { this.attrs[name] = value; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        el.classList = {toggle() {}};
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = makeElement(id);
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      const item = (id, base, current) => ({
+        issue_id: id, path: `C:/src/${id}.py`, line: 1, severity: 'low',
+        base_review_status: base, current_review_status: current
+      });
+      const comparison = (issues) => ({
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 0, issues: []}, removed: {count: 0, issues: []},
+        unchanged: {count: issues.length, issues}
+      });
+      state.comparison = comparison([
+        item('a', 'unreviewed', 'confirmed'),
+        item('b', 'confirmed', 'confirmed'),
+        item('c', 'false_positive', 'confirmed')
+      ]);
+      state.compareGroup = 'unchanged';
+      state.compareFilter = 'no-such-path';
+      state.compareSeverity = 'high';
+      state.compareStatusChangedOnly = true;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      renderComparison();
+      const filtered = document.getElementById('compare-review-changes').textContent;
+      const visibleCount = document.getElementById('compare-filter-count').textContent;
+      state.compareGroup = 'added';
+      renderComparison();
+      const switched = document.getElementById('compare-review-changes').textContent;
+      state.comparison = comparison([item('d', 'confirmed', 'confirmed')]);
+      renderComparison();
+      const rerun = document.getElementById('compare-review-changes').textContent;
+      return {filtered, visibleCount, switched, rerun};
+    ''')
+    assert result['filtered'] == '复核变化 2'
+    assert result['visibleCount'] == '总数 3 / 严重度 0 / 可见 0'
+    assert result['switched'] == '复核变化 2'
+    assert result['rerun'] == '复核变化 0'

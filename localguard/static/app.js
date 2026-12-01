@@ -680,6 +680,10 @@
       if (badge) badge.textContent = String(Number(result[group]?.count || 0));
       button.setAttribute('aria-pressed', String(group === state.compareGroup));
     });
+    const reviewChanges = $('compare-review-changes');
+    if (reviewChanges) {
+      reviewChanges.textContent = `复核变化 ${compareReviewChangedCount(result)}`;
+    }
     filters.hidden = false;
     $('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';
     syncCompareFilterControls();
@@ -1083,6 +1087,9 @@
     const base = item?.base_review_status;
     const current = item?.current_review_status;
     return Boolean(base && current && base !== current);
+  }
+  function compareReviewChangedCount(result) {
+    return compareItems(result, 'unchanged').filter(compareReviewChanged).length;
   }
   function compareSeverityMatches(item, severity) {
     return !severity || severity === 'all'
