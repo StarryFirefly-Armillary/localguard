@@ -892,11 +892,17 @@
 
   function adoptAudit(data, args = null) {
     stopPolling();
+    const previousAuditId = state.audit?.audit_id;
+    const nextAuditId = data?.audit_id || '';
+    if (previousAuditId && previousAuditId !== nextAuditId) clearIssueGroupState(previousAuditId);
     state.audit = { issues: [], warnings: [], completed_modules: [], status: 'queued', ...data };
     state.lastArguments = args;
     state.selectedIssue = '';
     state.expandedIssues.clear();
     state.issueCollapsedGroups.clear();
+    const savedGroupState = loadIssueGroupState(nextAuditId);
+    state.issueGroupMode = savedGroupState ? savedGroupState.mode : 'flat';
+    if (savedGroupState) state.issueCollapsedGroups = new Set(savedGroupState.collapsed);
     state.reviews.clear();
     state.reviewNotes.clear();
     state.reviewMeta.clear();
@@ -1672,6 +1678,42 @@
     if (state.issueCollapsedGroups.has(key)) state.issueCollapsedGroups.delete(key);
     else state.issueCollapsedGroups.add(key);
   }
+  function issueGroupStateKey(auditId) {
+    return `localguard.issueGroupState.v1:${auditId}`;
+  }
+  function loadIssueGroupState(auditId) {
+    if (!auditId || typeof localStorage === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(issueGroupStateKey(auditId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      return {
+        mode: issueGroupModeFromValue(parsed.mode),
+        collapsed: new Set(Array.isArray(parsed.collapsed)
+          ? parsed.collapsed.filter((key) => typeof key === 'string' && key)
+          : [])
+      };
+    } catch {
+      return null;
+    }
+  }
+  function saveIssueGroupState() {
+    const auditId = state.audit?.audit_id;
+    if (!auditId || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(issueGroupStateKey(auditId), JSON.stringify({
+        mode: issueGroupMode(),
+        collapsed: [...state.issueCollapsedGroups]
+      }));
+    } catch {
+      // localStorage may be disabled; grouping continues in memory only.
+    }
+  }
+  function clearIssueGroupState(auditId) {
+    if (!auditId || typeof localStorage === 'undefined') return;
+    try { localStorage.removeItem(issueGroupStateKey(auditId)); } catch { /* ignore */ }
+  }
   function groupIssuesBy(items, mode) {
     const groups = new Map();
     items.forEach((issue) => {
@@ -1892,6 +1934,7 @@
     updateIssueBulkCopyButton(items.length);
     updateIssueGroupBulkButtons();
     updateIssueGroupSummary();
+    saveIssueGroupState();
     $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {

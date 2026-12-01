@@ -4975,3 +4975,144 @@ def test_ui_group_summary_csv_download():
     assert result['download'] == 'localguard-group-summary-audit-1-rule.csv'
     assert result['clicked'] is True
     assert result['removed'] is True
+
+
+def test_ui_group_state_helper_save_load_clear_and_adopt():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = () => ({value: 'all', textContent: '', hidden: false, dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}, replaceChildren() {}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement(),
+        querySelectorAll: () => []
+      };
+      stopPolling = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      state.audit = {audit_id: 'old-audit', status: 'completed', issues: []};
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups = new Set(['rule:old']);
+      saveIssueGroupState();
+      const savedOld = JSON.parse(localStorage.getItem(issueGroupStateKey('old-audit')));
+      localStorage.setItem(issueGroupStateKey('new-audit'), JSON.stringify({
+        mode: 'file', collapsed: ['file:new']
+      }));
+      localStorage.setItem(issueGroupStateKey('bad-audit'), '{invalid');
+      const invalid = loadIssueGroupState('bad-audit');
+      adoptAudit({audit_id: 'new-audit', status: 'completed', issues: []});
+      return {
+        savedOld,
+        invalid,
+        oldAfter: localStorage.getItem(issueGroupStateKey('old-audit')),
+        newMode: state.issueGroupMode,
+        newCollapsed: [...state.issueCollapsedGroups],
+        newSaved: localStorage.getItem(issueGroupStateKey('new-audit'))
+      };
+    ''')
+    assert result == {
+        'savedOld': {'mode': 'rule', 'collapsed': ['rule:old']},
+        'invalid': None,
+        'oldAfter': None,
+        'newMode': 'file',
+        'newCollapsed': ['file:new'],
+        'newSaved': '{"mode":"file","collapsed":["file:new"]}',
+    }
+
+
+def test_ui_group_state_saved_on_render():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [
+          {id: 'issue-a', title: 'Finding a', severity: 'high', category: 'other',
+           review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]}
+        ]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups = new Set(['rule:lg.rule.a']);
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      renderIssues();
+      return JSON.parse(localStorage.getItem(issueGroupStateKey('audit-1')));
+    ''')
+    assert result == {'mode': 'rule', 'collapsed': ['rule:lg.rule.a']}
