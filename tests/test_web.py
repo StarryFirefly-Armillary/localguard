@@ -4590,12 +4590,15 @@ def test_ui_issue_group_summary_render_updates():
       state.reviewErrors = new Map();
       state.changedFiles = new Set();
       state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = true;
       const summary = () => {
         const el = document.getElementById('issue-group-summary');
         return {
           hidden: el.hidden,
           text: el.textContent,
-          exportDisabled: document.getElementById('export-group-summary').disabled
+          exportDisabled: document.getElementById('export-group-summary').disabled,
+          includeCollapsed: document.getElementById('include-collapsed-groups').checked,
+          checkboxDisabled: document.getElementById('include-collapsed-groups').disabled
         };
       };
       renderIssues();
@@ -4615,11 +4618,11 @@ def test_ui_issue_group_summary_render_updates():
       return {flat, file, collapsed, expanded, reviewed};
     ''')
     assert result == {
-        'flat': {'hidden': True, 'text': '', 'exportDisabled': True},
-        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False},
-        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0', 'exportDisabled': True},
-        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False},
-        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1', 'exportDisabled': False},
+        'flat': {'hidden': True, 'text': '', 'exportDisabled': True, 'includeCollapsed': True, 'checkboxDisabled': True},
+        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
     }
 
 
@@ -4844,6 +4847,7 @@ def test_ui_group_summary_csv_generation_and_injection():
       state.ready = true;
       return {
         csv: issueGroupSummaryCsv(),
+        withCollapsed: issueGroupSummaryCsv(true),
         filename: groupSummaryCsvFilename('audit/1', 'file'),
         cells: ['=cmd', '+cmd', '-cmd', '@cmd', '\\tcmd', 'plain', 'a,b', 'a"b'].map(csvCell)
       };
@@ -4853,6 +4857,7 @@ def test_ui_group_summary_csv_generation_and_injection():
     assert result['csv'].split('\r\n')[1] == "'+src/a.py,2,2,1,1,1,1,0,0,0,0"
     assert result['csv'].split('\r\n')[2] == '"\'=cmd,path",1,0,0,0,0,0,1,0,0,0'
     assert 'src,c.py' not in result['csv']
+    assert result['withCollapsed'].split('\r\n')[3] == '"src,c.py",1,0,0,0,0,0,0,1,0,0'
     assert result['filename'] == 'localguard-group-summary-audit_1-file.csv'
     assert result['cells'] == [
         "'=cmd", "'+cmd", "'-cmd", "'@cmd", "'\tcmd", 'plain', 'a,b', 'a"b'
@@ -4890,18 +4895,22 @@ def test_ui_group_summary_csv_disabled_states():
       const file = exportGroupSummaryDisabled();
       state.issueCollapsedGroups.add('file:src/a.py');
       const collapsed = exportGroupSummaryDisabled();
+      state.includeCollapsedGroupsInCsv = true;
+      const collapsedIncluded = exportGroupSummaryDisabled();
+      state.includeCollapsedGroupsInCsv = false;
       state.issueCollapsedGroups.clear();
       state.audit.status = 'running';
       const active = exportGroupSummaryDisabled();
       state.audit.status = 'completed';
       state.ready = false;
       const notReady = exportGroupSummaryDisabled();
-      return {flat, file, collapsed, active, notReady};
+      return {flat, file, collapsed, collapsedIncluded, active, notReady};
     ''')
     assert result == {
         'flat': True,
         'file': False,
         'collapsed': True,
+        'collapsedIncluded': False,
         'active': True,
         'notReady': True,
     }
@@ -4938,11 +4947,14 @@ def test_ui_group_summary_csv_download():
       document.getElementById('issue-search').value = '';
       state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
         {id: 'issue-a', title: 'Finding a', severity: 'high', category: 'other',
-         review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]}
+         rule_id: 'lg.rule.a', review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'issue-b', title: 'Finding b', severity: 'low', category: 'other',
+         rule_id: 'lg.rule.b', review: 'unreviewed', locations: [{path: 'src/b.py', line: '22'}]}
       ]};
       state.severity = 'all';
       state.issueGroupMode = 'rule';
-      state.issueCollapsedGroups.clear();
+      state.issueCollapsedGroups = new Set(['rule:lg.rule.b']);
+      state.includeCollapsedGroupsInCsv = true;
       state.reviews = new Map();
       state.ready = true;
       downloadGroupSummaryCsv();
@@ -4956,6 +4968,8 @@ def test_ui_group_summary_csv_download():
     })();
     ''')
     assert result['content'].startswith('\ufeff')
+    assert 'lg.rule.a,1,0,0,0,0,1,0,0,0,0' in result['content']
+    assert 'lg.rule.b,1,0,0,0,0,0,0,1,0,0' in result['content']
     assert result['type'] == 'text/csv;charset=utf-8'
     assert result['download'] == 'localguard-group-summary-audit-1-rule.csv'
     assert result['clicked'] is True

@@ -272,6 +272,8 @@
       || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('export-group-summary').disabled = exportGroupSummaryDisabled();
+    $('include-collapsed-groups').checked = state.includeCollapsedGroupsInCsv === true;
+    $('include-collapsed-groups').disabled = groupSummaryExportModeDisabled();
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
     const selectedVisibleCount = selectedVisibleIssueIds().length;
     const batchReady = state.ready && !isActive() && !state.batchReviewing && selectedVisibleCount > 0;
@@ -1113,12 +1115,12 @@
     });
     return counts;
   }
-  function issueGroupSummaryCsvRows() {
+  function issueGroupSummaryCsvRows(includeCollapsed = false) {
     const mode = issueGroupMode();
     if (mode === 'flat') return [];
     const rows = [['分组', '总数', '已复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级']];
     groupIssuesBy(visibleIssues(), mode).forEach((group) => {
-      if (isIssueGroupCollapsed(issueGroupKey(mode, group.name))) return;
+      if (!includeCollapsed && isIssueGroupCollapsed(issueGroupKey(mode, group.name))) return;
       const items = group.items;
       const progress = issueGroupReviewProgress(items);
       const decisions = issueGroupDecisionCounts(items);
@@ -1130,18 +1132,22 @@
     });
     return rows;
   }
-  function issueGroupSummaryCsv() {
-    return '\ufeff' + issueGroupSummaryCsvRows().map(csvLine).join('');
+  function issueGroupSummaryCsv(includeCollapsed = false) {
+    return '\ufeff' + issueGroupSummaryCsvRows(includeCollapsed).map(csvLine).join('');
+  }
+  function groupSummaryExportModeDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive() || issueGroupMode() === 'flat';
   }
   function exportGroupSummaryDisabled() {
-    return !state.ready || !state.audit?.audit_id || isActive()
-      || issueGroupMode() === 'flat' || !issueDisplayItems().length;
+    if (groupSummaryExportModeDisabled()) return true;
+    return !issueDisplayItems().length && !(state.includeCollapsedGroupsInCsv === true && visibleIssues().length);
   }
   function downloadGroupSummaryCsv() {
     if (exportGroupSummaryDisabled()) return;
     const auditId = state.audit.audit_id;
     const mode = issueGroupMode();
-    const blob = new Blob([issueGroupSummaryCsv()], { type: 'text/csv;charset=utf-8' });
+    const blob = new Blob([issueGroupSummaryCsv(state.includeCollapsedGroupsInCsv === true)],
+      { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const anchor = node('a');
     anchor.href = url;
@@ -1721,6 +1727,11 @@
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');
     const exportButton = $('export-group-summary');
+    const includeCollapsed = $('include-collapsed-groups');
+    if (includeCollapsed) {
+      includeCollapsed.checked = state.includeCollapsedGroupsInCsv === true;
+      includeCollapsed.disabled = groupSummaryExportModeDisabled();
+    }
     if (exportButton) exportButton.disabled = exportGroupSummaryDisabled();
     if (!summary) return;
     const textValue = issueGroupSummaryText();
@@ -2919,6 +2930,10 @@
   $('export-csv').addEventListener('click', exportCsv);
   $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
+  $('include-collapsed-groups').addEventListener('change', (event) => {
+    state.includeCollapsedGroupsInCsv = event.target.checked;
+    updateControls();
+  });
   $('stop-audit').addEventListener('click', stopAudit);
   $('log-pause').addEventListener('click', () => {
     state.logPaused = !state.logPaused;
