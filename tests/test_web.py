@@ -4592,7 +4592,11 @@ def test_ui_issue_group_summary_render_updates():
       state.exportingFilteredCsv = false;
       const summary = () => {
         const el = document.getElementById('issue-group-summary');
-        return {hidden: el.hidden, text: el.textContent};
+        return {
+          hidden: el.hidden,
+          text: el.textContent,
+          exportDisabled: document.getElementById('export-group-summary').disabled
+        };
       };
       renderIssues();
       const flat = summary();
@@ -4611,11 +4615,11 @@ def test_ui_issue_group_summary_render_updates():
       return {flat, file, collapsed, expanded, reviewed};
     ''')
     assert result == {
-        'flat': {'hidden': True, 'text': ''},
-        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1'},
-        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0'},
-        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1'},
-        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1'},
+        'flat': {'hidden': True, 'text': '', 'exportDisabled': True},
+        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0', 'exportDisabled': True},
+        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False},
+        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1', 'exportDisabled': False},
     }
 
 
@@ -4804,3 +4808,155 @@ def test_ui_group_select_all_render_and_batch_sync():
             'ids': [],
         },
     }
+
+
+def test_ui_group_summary_csv_generation_and_injection():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', textContent: '', hidden: false, dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, path, line, severityValue, review) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity: severityValue, category: 'other',
+        review, locations: [{path, line}]
+      });
+      state.audit = {status: 'completed', issues: [
+        issue('a', '+src/a.py', '11', 'critical', 'confirmed'),
+        issue('b', '+src/a.py', '12', 'high', 'false_positive'),
+        issue('c', 'src,c.py', '13', 'low', 'unreviewed'),
+        issue('d', '=cmd,path', '14', 'medium', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src,c.py']);
+      state.reviews = new Map();
+      state.ready = true;
+      return {
+        csv: issueGroupSummaryCsv(),
+        filename: groupSummaryCsvFilename('audit/1', 'file'),
+        cells: ['=cmd', '+cmd', '-cmd', '@cmd', '\\tcmd', 'plain', 'a,b', 'a"b'].map(csvCell)
+      };
+    ''')
+    assert result['csv'].startswith('\ufeff')
+    assert result['csv'].endswith('\r\n')
+    assert result['csv'].split('\r\n')[1] == "'+src/a.py,2,2,1,1,1,1,0,0,0,0"
+    assert result['csv'].split('\r\n')[2] == '"\'=cmd,path",1,0,0,0,0,0,1,0,0,0'
+    assert 'src,c.py' not in result['csv']
+    assert result['filename'] == 'localguard-group-summary-audit_1-file.csv'
+    assert result['cells'] == [
+        "'=cmd", "'+cmd", "'-cmd", "'@cmd", "'\tcmd", 'plain', 'a,b', 'a"b'
+    ]
+
+
+def test_ui_group_summary_csv_disabled_states():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', textContent: '', hidden: false, dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      document.getElementById('issue-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'issue-a', title: 'Finding a', severity: 'high', category: 'other',
+         review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups.clear();
+      state.reviews = new Map();
+      state.ready = true;
+      const flat = exportGroupSummaryDisabled();
+      state.issueGroupMode = 'file';
+      const file = exportGroupSummaryDisabled();
+      state.issueCollapsedGroups.add('file:src/a.py');
+      const collapsed = exportGroupSummaryDisabled();
+      state.issueCollapsedGroups.clear();
+      state.audit.status = 'running';
+      const active = exportGroupSummaryDisabled();
+      state.audit.status = 'completed';
+      state.ready = false;
+      const notReady = exportGroupSummaryDisabled();
+      return {flat, file, collapsed, active, notReady};
+    ''')
+    assert result == {
+        'flat': True,
+        'file': False,
+        'collapsed': True,
+        'active': True,
+        'notReady': True,
+    }
+
+
+def test_ui_group_summary_csv_download():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: 'all', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'issue-a', title: 'Finding a', severity: 'high', category: 'other',
+         review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups.clear();
+      state.reviews = new Map();
+      state.ready = true;
+      downloadGroupSummaryCsv();
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed)
+      };
+    })();
+    ''')
+    assert result['content'].startswith('\ufeff')
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-group-summary-audit-1-rule.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True

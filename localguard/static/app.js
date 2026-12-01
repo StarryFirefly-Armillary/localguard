@@ -271,6 +271,7 @@
     $('export-filtered-csv').disabled = !state.ready || !state.audit?.audit_id || isActive()
       || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
+    $('export-group-summary').disabled = exportGroupSummaryDisabled();
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
     const selectedVisibleCount = selectedVisibleIssueIds().length;
     const batchReady = state.ready && !isActive() && !state.batchReviewing && selectedVisibleCount > 0;
@@ -1091,6 +1092,66 @@
   function safeCsvToken(value, fallback) {
     return text(value, '').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fff.]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || fallback;
   }
+  function csvCell(value) {
+    const raw = value === null || value === undefined ? '' : String(value);
+    return raw && ['=', '+', '-', '@', '\t', '\r', '\n'].includes(raw.charAt(0)) ? `'${raw}` : raw;
+  }
+  function csvLine(values) {
+    return values.map((value) => {
+      const cell = csvCell(value);
+      return /[",\r\n]/.test(cell) ? `"${cell.replace(/"/g, '""')}"` : cell;
+    }).join(',') + '\r\n';
+  }
+  function groupSummaryCsvFilename(auditId, mode) {
+    return `localguard-group-summary-${safeCsvToken(auditId, 'audit')}-${safeCsvToken(mode, 'group')}.csv`;
+  }
+  function issueGroupSeverityCounts(items) {
+    const counts = { critical: 0, high: 0, medium: 0, low: 0, info: 0, unknown: 0 };
+    items.forEach((issue) => {
+      const level = severity(issue);
+      if (Object.prototype.hasOwnProperty.call(counts, level)) counts[level] += 1;
+    });
+    return counts;
+  }
+  function issueGroupSummaryCsvRows() {
+    const mode = issueGroupMode();
+    if (mode === 'flat') return [];
+    const rows = [['分组', '总数', '已复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级']];
+    groupIssuesBy(visibleIssues(), mode).forEach((group) => {
+      if (isIssueGroupCollapsed(issueGroupKey(mode, group.name))) return;
+      const items = group.items;
+      const progress = issueGroupReviewProgress(items);
+      const decisions = issueGroupDecisionCounts(items);
+      const counts = issueGroupSeverityCounts(items);
+      rows.push([
+        group.name, progress.total, progress.reviewed, decisions.confirmed, decisions.falsePositive,
+        counts.critical, counts.high, counts.medium, counts.low, counts.info, counts.unknown
+      ]);
+    });
+    return rows;
+  }
+  function issueGroupSummaryCsv() {
+    return '\ufeff' + issueGroupSummaryCsvRows().map(csvLine).join('');
+  }
+  function exportGroupSummaryDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive()
+      || issueGroupMode() === 'flat' || !issueDisplayItems().length;
+  }
+  function downloadGroupSummaryCsv() {
+    if (exportGroupSummaryDisabled()) return;
+    const auditId = state.audit.audit_id;
+    const mode = issueGroupMode();
+    const blob = new Blob([issueGroupSummaryCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = groupSummaryCsvFilename(auditId, mode);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('分组摘要 CSV 已交给浏览器下载。');
+  }
   function groupCsvFilename(auditId, mode, name) {
     const safeAudit = safeCsvToken(auditId, 'audit');
     const safeMode = safeCsvToken(mode, 'group');
@@ -1659,6 +1720,8 @@
   }
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');
+    const exportButton = $('export-group-summary');
+    if (exportButton) exportButton.disabled = exportGroupSummaryDisabled();
     if (!summary) return;
     const textValue = issueGroupSummaryText();
     summary.hidden = !textValue;
@@ -2855,6 +2918,7 @@
   $('export-report').addEventListener('click', exportReport);
   $('export-csv').addEventListener('click', exportCsv);
   $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
+  $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
   $('stop-audit').addEventListener('click', stopAudit);
   $('log-pause').addEventListener('click', () => {
     state.logPaused = !state.logPaused;
