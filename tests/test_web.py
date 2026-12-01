@@ -2849,14 +2849,14 @@ def test_ui_compare_path_group_helpers():
       state.compareScanner = 'all';
       state.compareRule = 'all';
       state.compareStatusChangedOnly = false;
-      state.compareGroupByPath = false;
+      state.compareGroupMode = 'flat';
       const flat = displayCompareItems().map((item) => item.issue_id);
-      state.compareGroupByPath = true;
+      state.compareGroupMode = 'path';
       return {
         groups: groupCompareItemsByPath(items).map((group) => ({
-          path: group.path, ids: group.items.map((item) => item.issue_id)
+          path: group.name, ids: group.items.map((item) => item.issue_id)
         })),
-        label: comparePathGroupLabel('src/a.py', 2),
+        label: compareGroupLabel('src/a.py', 2),
         flat,
         grouped: displayCompareItems().map((item) => item.issue_id)
       };
@@ -2928,7 +2928,7 @@ def test_ui_compare_path_group_render_focus_and_filters():
       state.compareScanner = 'all';
       state.compareRule = 'all';
       state.compareStatusChangedOnly = false;
-      state.compareGroupByPath = true;
+      state.compareGroupMode = 'path';
       state.ready = true;
       state.comparing = false;
       state.exportingCompareCsv = false;
@@ -3005,15 +3005,16 @@ def test_ui_compare_path_collapse_helper():
       state.compareScanner = 'all';
       state.compareRule = 'all';
       state.compareStatusChangedOnly = false;
-      state.compareGroupByPath = true;
-      state.compareCollapsedPaths.clear();
+      state.compareGroupMode = 'path';
+      state.compareCollapsedGroups.clear();
       const before = displayCompareItems().map((item) => item.issue_id);
-      toggleComparePathCollapsed('src/a.py');
+      const key = compareGroupKey('path', 'src/a.py');
+      toggleCompareGroupCollapsed(key);
       const collapsed = {
-        flag: isComparePathCollapsed('src/a.py'),
+        flag: isCompareGroupCollapsed(key),
         ids: displayCompareItems().map((item) => item.issue_id)
       };
-      toggleComparePathCollapsed('src/a.py');
+      toggleCompareGroupCollapsed(key);
       return {
         before, collapsed,
         restored: displayCompareItems().map((item) => item.issue_id)
@@ -3082,8 +3083,8 @@ def test_ui_compare_path_collapse_render_focus_and_filters():
       state.compareScanner = 'all';
       state.compareRule = 'all';
       state.compareStatusChangedOnly = false;
-      state.compareGroupByPath = true;
-      state.compareCollapsedPaths.clear();
+      state.compareGroupMode = 'path';
+      state.compareCollapsedGroups.clear();
       state.ready = true;
       state.comparing = false;
       state.exportingCompareCsv = false;
@@ -3098,9 +3099,9 @@ def test_ui_compare_path_collapse_render_focus_and_filters():
       const snapshot = () => ({
         nodes: list.items.map((item) => item.children[0]?.textContent || item.textContent),
         toggles: list.items
-          .filter((item) => item.children[0]?.dataset.comparePath)
+          .filter((item) => item.children[0]?.dataset.compareGroupKey)
           .map((item) => ({
-            path: item.children[0].dataset.comparePath,
+            key: item.children[0].dataset.compareGroupKey,
             expanded: item.children[0].attrs['aria-expanded']
           })),
         focus: (() => {
@@ -3111,7 +3112,7 @@ def test_ui_compare_path_collapse_render_focus_and_filters():
       setCompareFocus(0);
       const before = snapshot();
       const toggleA = list.items
-        .find((item) => item.children[0]?.dataset.comparePath === 'src/a.py').children[0];
+        .find((item) => item.children[0]?.dataset.compareGroupKey === 'path:src/a.py').children[0];
       toggleA.listeners.click();
       const collapsed = snapshot();
       state.compareSeverity = 'high';
@@ -3123,39 +3124,210 @@ def test_ui_compare_path_collapse_render_focus_and_filters():
       );
       const filtered = snapshot();
       const toggleFilteredA = list.items
-        .find((item) => item.children[0]?.dataset.comparePath === 'src/a.py').children[0];
+        .find((item) => item.children[0]?.dataset.compareGroupKey === 'path:src/a.py').children[0];
       toggleFilteredA.listeners.click();
       const expanded = snapshot();
       return {
         before, collapsed, filtered, expanded,
-        debug: {focusIndex: state.compareFocusIndex,
-                focusable: list.querySelectorAll().length,
-                items: displayCompareItems().map((item) => item.issue_id)},
-        collapsedFlag: isComparePathCollapsed('src/a.py'),
+        collapsedFlag: isCompareGroupCollapsed(compareGroupKey('path', 'src/a.py')),
         exportOrder: displayCompareItems().map((item) => item.issue_id)
       };
     ''')
     assert result['before']['toggles'] == [
-        {'path': 'src/a.py', 'expanded': 'true'},
-        {'path': 'src/z.py', 'expanded': 'true'},
+        {'key': 'path:src/a.py', 'expanded': 'true'},
+        {'key': 'path:src/z.py', 'expanded': 'true'},
     ]
     assert result['collapsed']['nodes'] == [
         'src/a.py · 2 条', 'src/z.py · 1 条',
         'z · lg.rule · semgrep · src/z.py:1 · high · 已确认',
     ]
-    assert result['collapsed']['toggles'][0] == {'path': 'src/a.py', 'expanded': 'false'}
+    assert result['collapsed']['toggles'][0] == {'key': 'path:src/a.py', 'expanded': 'false'}
     assert result['collapsed']['focus'] == 'z · lg.rule · semgrep · src/z.py:1 · high · 已确认'
     assert result['filtered']['nodes'] == [
         'src/a.py · 1 条', 'src/z.py · 1 条',
         'z · lg.rule · semgrep · src/z.py:1 · high · 已确认',
     ]
-    assert result['filtered']['toggles'][0] == {'path': 'src/a.py', 'expanded': 'false'}
+    assert result['filtered']['toggles'][0] == {'key': 'path:src/a.py', 'expanded': 'false'}
     assert result['expanded']['nodes'] == [
         'src/a.py · 1 条',
         'b · lg.rule · semgrep · src/a.py:1 · high · 已确认',
         'src/z.py · 1 条',
         'z · lg.rule · semgrep · src/z.py:1 · high · 已确认',
     ]
-    assert result['expanded']['toggles'][0] == {'path': 'src/a.py', 'expanded': 'true'}
+    assert result['expanded']['toggles'][0] == {'key': 'path:src/a.py', 'expanded': 'true'}
     assert result['collapsedFlag'] is False
+    assert result['exportOrder'] == ['b', 'z']
+
+
+def test_ui_compare_rule_group_and_collapsed_key_separation():
+    result = run_ui('''
+      const items = [
+        {issue_id: 'z', path: 'src/z.py', rule_id: 'lg.rule.z', severity: 'high'},
+        {issue_id: 'a', path: 'src/a.py', rule_id: 'lg.rule.a', severity: 'low'},
+        {issue_id: 'b', path: 'src/a.py', rule_id: 'lg.rule.a', severity: 'high'}
+      ];
+      state.comparison = {
+        added: {count: items.length, issues: items},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareGroupMode = 'rule';
+      state.compareCollapsedGroups.clear();
+      const groups = groupCompareItemsByRule(items).map((group) => ({
+        name: group.name, ids: group.items.map((item) => item.issue_id)
+      }));
+      const initial = displayCompareItems().map((item) => item.issue_id);
+      toggleCompareGroupCollapsed(compareGroupKey('path', 'src/a.py'));
+      const pathKeyOnly = displayCompareItems().map((item) => item.issue_id);
+      toggleCompareGroupCollapsed(compareGroupKey('rule', 'lg.rule.a'));
+      const ruleCollapsed = displayCompareItems().map((item) => item.issue_id);
+      state.compareGroupMode = 'path';
+      const pathCollapsed = displayCompareItems().map((item) => item.issue_id);
+      return {groups, initial, pathKeyOnly, ruleCollapsed, pathCollapsed};
+    ''')
+    assert result == {
+        'groups': [
+            {'name': 'lg.rule.a', 'ids': ['a', 'b']},
+            {'name': 'lg.rule.z', 'ids': ['z']},
+        ],
+        'initial': ['a', 'b', 'z'],
+        'pathKeyOnly': ['a', 'b', 'z'],
+        'ruleCollapsed': ['z'],
+        'pathCollapsed': ['z'],
+    }
+
+
+def test_ui_compare_rule_group_render_focus_and_filters():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: '', checked: false,
+          hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+          listeners: {},
+          querySelectorAll: () => [],
+          contains(node) { return this.items.includes(node); },
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'compare-list') this.items.push(...children);
+          },
+          replaceChildren(...children) { this.items = children; },
+          setAttribute(name, value) { this.attrs[name] = value; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        el.classList = {toggle() {}};
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      const item = (id, rule, path, severity) => ({
+        issue_id: id, path, rule_id: rule, line: 1, severity,
+        scanner: 'semgrep', review_status: 'confirmed'
+      });
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 4, issues: [
+          item('z', 'lg.rule.z', 'src/z.py', 'high'),
+          item('a', 'lg.rule.a', 'src/a.py', 'low'),
+          item('b', 'lg.rule.a', 'src/a.py', 'high'),
+          item('m', 'lg.rule.m', 'src/m.py', 'medium')
+        ]},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareGroupMode = 'rule';
+      state.compareCollapsedGroups.clear();
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      const list = document.getElementById('compare-list');
+      const setQuery = () => {
+        list.querySelectorAll = (selector) => (
+          selector === 'li[data-compare-index]'
+            ? list.items.filter((item) => item.dataset.compareIndex !== undefined)
+            : []
+        );
+      };
+      const snapshot = () => ({
+        nodes: list.items.map((item) => item.children[0]?.textContent || item.textContent),
+        toggles: list.items
+          .filter((item) => item.children[0]?.dataset.compareGroupKey)
+          .map((item) => ({
+            key: item.children[0].dataset.compareGroupKey,
+            expanded: item.children[0].attrs['aria-expanded']
+          })),
+        focus: (() => {
+          const item = list.querySelectorAll('li[data-compare-index]')[state.compareFocusIndex];
+          return item ? (item.children[0]?.textContent || item.textContent) : null;
+        })()
+      });
+      renderComparison();
+      setQuery();
+      const initial = snapshot();
+      const toggleA = list.items
+        .find((item) => item.children[0]?.dataset.compareGroupKey === 'rule:lg.rule.a')
+        .children[0];
+      toggleA.listeners.click();
+      const collapsed = snapshot();
+      state.compareSeverity = 'high';
+      renderComparison();
+      setQuery();
+      const filtered = snapshot();
+      const toggleFilteredA = list.items
+        .find((item) => item.children[0]?.dataset.compareGroupKey === 'rule:lg.rule.a')
+        .children[0];
+      toggleFilteredA.listeners.click();
+      const expanded = snapshot();
+      return {initial, collapsed, filtered, expanded,
+              exportOrder: displayCompareItems().map((item) => item.issue_id)};
+    ''')
+    assert result['initial']['toggles'] == [
+        {'key': 'rule:lg.rule.a', 'expanded': 'true'},
+        {'key': 'rule:lg.rule.m', 'expanded': 'true'},
+        {'key': 'rule:lg.rule.z', 'expanded': 'true'},
+    ]
+    assert result['collapsed']['nodes'] == [
+        'lg.rule.a · 2 条',
+        'lg.rule.m · 1 条',
+        'm · lg.rule.m · semgrep · src/m.py:1 · medium · 已确认',
+        'lg.rule.z · 1 条',
+        'z · lg.rule.z · semgrep · src/z.py:1 · high · 已确认',
+    ]
+    assert result['collapsed']['focus'] == 'm · lg.rule.m · semgrep · src/m.py:1 · medium · 已确认'
+    assert result['filtered']['nodes'] == [
+        'lg.rule.a · 1 条', 'lg.rule.z · 1 条',
+        'z · lg.rule.z · semgrep · src/z.py:1 · high · 已确认',
+    ]
+    assert result['expanded']['nodes'] == [
+        'lg.rule.a · 1 条',
+        'b · lg.rule.a · semgrep · src/a.py:1 · high · 已确认',
+        'lg.rule.z · 1 条',
+        'z · lg.rule.z · semgrep · src/z.py:1 · high · 已确认',
+    ]
     assert result['exportOrder'] == ['b', 'z']

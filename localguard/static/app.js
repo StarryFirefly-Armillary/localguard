@@ -30,7 +30,7 @@
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
     compareScanner: 'all', compareRule: 'all', compareStatusChangedOnly: false,
-    compareGroupByPath: false, compareCollapsedPaths: new Set(),
+    compareGroupMode: 'flat', compareCollapsedGroups: new Set(),
     compareFocusIndex: -1,
     exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
@@ -726,18 +726,20 @@
       if (index === 0) itemNode.setAttribute('aria-current', 'true');
       nodes.push(itemNode);
     };
-    if (state.compareGroupByPath && filteredItems.length) {
-      groupCompareItemsByPath(filteredItems).forEach((group) => {
+    const mode = compareGroupMode();
+    if (mode !== 'flat' && filteredItems.length) {
+      groupCompareItemsBy(filteredItems, mode).forEach((group) => {
+        const key = compareGroupKey(mode, group.name);
         const heading = node('li', 'compare-path-group');
         const toggle = node('button', 'text-button compare-path-toggle',
-          comparePathGroupLabel(group.path, group.items.length));
+          compareGroupLabel(group.name, group.items.length));
         toggle.type = 'button';
-        toggle.dataset.comparePath = group.path;
-        toggle.setAttribute('aria-expanded', String(!isComparePathCollapsed(group.path)));
-        toggle.addEventListener('click', () => toggleComparePathGroup(group.path));
+        toggle.dataset.compareGroupKey = key;
+        toggle.setAttribute('aria-expanded', String(!isCompareGroupCollapsed(key)));
+        toggle.addEventListener('click', () => toggleCompareGroup(mode, group.name));
         heading.append(toggle);
         nodes.push(heading);
-        if (!isComparePathCollapsed(group.path)) group.items.forEach(appendItemNode);
+        if (!isCompareGroupCollapsed(key)) group.items.forEach(appendItemNode);
       });
     } else {
       items.forEach(appendItemNode);
@@ -763,7 +765,7 @@
     try {
       const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);
       state.comparison = result;
-      state.compareCollapsedPaths.clear();
+      state.compareCollapsedGroups.clear();
       state.compareGroup = 'added';
       resetCompareFilters(false);
       renderComparison({ focusFirst: true });
@@ -1168,33 +1170,51 @@
   function compareItemPath(item) {
     return text(item?.path).trim() || '无定位';
   }
-  function groupCompareItemsByPath(items) {
+  function compareItemRule(item) {
+    return text(item?.rule_id).trim() || '无规则';
+  }
+  function compareGroupKey(mode, name) {
+    return `${mode}:${name}`;
+  }
+  function compareGroupModeFromValue(value) {
+    return value === 'path' || value === 'rule' ? value : 'flat';
+  }
+  function compareGroupMode() {
+    return compareGroupModeFromValue(state.compareGroupMode);
+  }
+  function groupCompareItemsBy(items, mode) {
     const groups = new Map();
     items.forEach((item) => {
-      const path = compareItemPath(item);
-      if (!groups.has(path)) groups.set(path, []);
-      groups.get(path).push(item);
+      const name = mode === 'rule' ? compareItemRule(item) : compareItemPath(item);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(item);
     });
-    return Array.from(groups, ([path, groupItems]) => ({path, items: groupItems}))
-      .sort((left, right) => left.path.localeCompare(right.path));
+    return Array.from(groups, ([name, groupItems]) => ({name, items: groupItems}))
+      .sort((left, right) => left.name.localeCompare(right.name));
   }
-  function comparePathGroupLabel(path, count) {
-    return `${path} · ${count} 条`;
+  function groupCompareItemsByPath(items) {
+    return groupCompareItemsBy(items, 'path');
   }
-  function isComparePathCollapsed(path) {
-    return state.compareCollapsedPaths.has(path);
+  function groupCompareItemsByRule(items) {
+    return groupCompareItemsBy(items, 'rule');
   }
-  function toggleComparePathCollapsed(path) {
-    if (state.compareCollapsedPaths.has(path)) state.compareCollapsedPaths.delete(path);
-    else state.compareCollapsedPaths.add(path);
+  function compareGroupLabel(name, count) {
+    return `${name} · ${count} 条`;
+  }
+  function isCompareGroupCollapsed(key) {
+    return state.compareCollapsedGroups.has(key);
+  }
+  function toggleCompareGroupCollapsed(key) {
+    if (state.compareCollapsedGroups.has(key)) state.compareCollapsedGroups.delete(key);
+    else state.compareCollapsedGroups.add(key);
   }
   function displayCompareItems() {
     const items = visibleCompareItems();
-    return state.compareGroupByPath
-      ? groupCompareItemsByPath(items)
-        .filter((group) => !isComparePathCollapsed(group.path))
-        .reduce((all, group) => all.concat(group.items), [])
-      : items;
+    const mode = compareGroupMode();
+    if (mode === 'flat') return items;
+    return groupCompareItemsBy(items, mode)
+      .filter((group) => !isCompareGroupCollapsed(compareGroupKey(mode, group.name)))
+      .reduce((all, group) => all.concat(group.items), []);
   }
   function compareSelectionMatches() {
     const base = text($('compare-base')?.value);
@@ -1286,33 +1306,37 @@
     });
     return next;
   }
-  function toggleComparePathGroup(path) {
+  function compareItemGroupKey(mode, item) {
+    return compareGroupKey(mode, mode === 'rule' ? compareItemRule(item) : compareItemPath(item));
+  }
+  function toggleCompareGroup(mode, name) {
+    const key = compareGroupKey(mode, name);
     const beforeItems = displayCompareItems();
-    const collapsing = !isComparePathCollapsed(path);
+    const collapsing = !isCompareGroupCollapsed(key);
     const focusedIndex = state.compareFocusIndex;
     const focusedItem = focusedIndex >= 0 ? beforeItems[focusedIndex] : null;
-    const groupIndex = beforeItems.findIndex((item) => compareItemPath(item) === path);
-    const anchorIndex = focusedItem && compareItemPath(focusedItem) === path
+    const groupIndex = beforeItems.findIndex((item) => compareItemGroupKey(mode, item) === key);
+    const anchorIndex = focusedItem && compareItemGroupKey(mode, focusedItem) === key
       ? focusedIndex : groupIndex;
-    toggleComparePathCollapsed(path);
+    toggleCompareGroupCollapsed(key);
     renderComparison();
     const afterItems = displayCompareItems();
     if (!afterItems.length) return;
     if (!collapsing) {
-      const expandedIndex = afterItems.findIndex((item) => compareItemPath(item) === path);
+      const expandedIndex = afterItems.findIndex((item) => compareItemGroupKey(mode, item) === key);
       setCompareFocus(expandedIndex >= 0 ? expandedIndex : 0);
       return;
     }
     let next = -1;
     for (let index = anchorIndex + 1; index < beforeItems.length; index += 1) {
       const item = beforeItems[index];
-      if (isComparePathCollapsed(compareItemPath(item))) continue;
+      if (isCompareGroupCollapsed(compareItemGroupKey(mode, item))) continue;
       next = afterItems.indexOf(item);
       if (next >= 0) break;
     }
     if (next < 0) {
       const lastVisible = beforeItems.slice().reverse()
-        .find((item) => !isComparePathCollapsed(compareItemPath(item)));
+        .find((item) => !isCompareGroupCollapsed(compareItemGroupKey(mode, item)));
       next = lastVisible ? afterItems.indexOf(lastVisible) : -1;
     }
     if (next >= 0) setCompareFocus(next);
@@ -1349,14 +1373,14 @@
     const reviewStatus = $('compare-review-status-filter');
     const scanner = $('compare-scanner-filter');
     const rule = $('compare-rule-filter');
-    const groupByPath = $('compare-group-by-path');
+    const groupMode = $('compare-group-mode');
     const checkbox = $('compare-status-change');
     if (input) input.value = state.compareFilter;
     if (severity) severity.value = state.compareSeverity;
     if (reviewStatus) reviewStatus.value = state.compareReviewStatus;
     if (scanner) scanner.value = state.compareScanner;
     if (rule) rule.value = state.compareRule;
-    if (groupByPath) groupByPath.checked = state.compareGroupByPath;
+    if (groupMode) groupMode.value = compareGroupMode();
     if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
   }
   function resetCompareFilters(render = true, focusFirst = false) {
@@ -2420,8 +2444,8 @@
     state.compareRule = event.target.value;
     renderComparison({ focusFirst: true });
   });
-  $('compare-group-by-path').addEventListener('change', (event) => {
-    state.compareGroupByPath = event.target.checked;
+  $('compare-group-mode').addEventListener('change', (event) => {
+    state.compareGroupMode = compareGroupModeFromValue(event.target.value);
     renderComparison({ focusFirst: true });
   });
   $('compare-status-change').addEventListener('change', (event) => {
