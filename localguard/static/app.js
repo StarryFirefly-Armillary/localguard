@@ -1491,6 +1491,45 @@
   }
 
   function locationsOf(issue) { return Array.isArray(issue.locations) ? issue.locations.filter((location) => location && typeof location === 'object') : []; }
+  function issueCopyLocationText(issue) {
+    const location = locationsOf(issue).find((entry) => {
+      const line = Number(text(entry.line).trim());
+      return text(entry.path).trim() && Number.isInteger(line) && line > 0;
+    });
+    if (!location) return '';
+    return `${text(location.path).trim()}:${Number(text(location.line).trim())}`;
+  }
+  let issueCopyTimer = null;
+  function setIssueCopyStatus(message, failed = false) {
+    const status = $('issue-copy-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error', failed);
+    announce(message);
+    if (issueCopyTimer) clearTimeout(issueCopyTimer);
+    issueCopyTimer = setTimeout(() => {
+      if (status.textContent !== message) return;
+      status.textContent = '';
+      status.classList.remove('error');
+    }, 3000);
+  }
+  async function copyIssueLocation(issue, button) {
+    const location = issueCopyLocationText(issue);
+    if (!location) {
+      setIssueCopyStatus('当前问题没有可复制的有效定位。', true);
+      button.focus({ preventScroll: true });
+      return;
+    }
+    try {
+      if (!navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(location);
+      setIssueCopyStatus(`已复制 ${location}`);
+    } catch {
+      setIssueCopyStatus('复制失败，请检查浏览器剪贴板权限。', true);
+    } finally {
+      button.focus({ preventScroll: true });
+    }
+  }
   function isStale(location) { const path = resolvePath(state.audit?.root, location.path); return Boolean(location.stale || (path && state.changedFiles.has(path))); }
 
   function issueIdentity(issue) {
@@ -1651,6 +1690,13 @@
       renderIssues();
     });
     top.append(select, node('span', `badge severity-${level}`, SEVERITIES[level]), node('span', 'issue-category', CATEGORIES[issue.category] || text(issue.category, '未分类')));
+    const copyLocationButton = node('button', 'button text-button issue-copy-location', '复制定位');
+    copyLocationButton.type = 'button';
+    copyLocationButton.disabled = !issueCopyLocationText(issue);
+    copyLocationButton.setAttribute('aria-label', `复制定位：${text(issue.title, id)}`);
+    copyLocationButton.dataset.focusKey = `copy:${id}`;
+    copyLocationButton.addEventListener('click', () => copyIssueLocation(issue, copyLocationButton));
+    top.append(copyLocationButton);
     const triage = issue.triage;
     if (triage) {
       const badge = window.TriageStatus.badgeOf(triage);

@@ -3331,3 +3331,133 @@ def test_ui_compare_rule_group_render_focus_and_filters():
         'z · lg.rule.z · semgrep · src/z.py:1 · high · 已确认',
     ]
     assert result['exportOrder'] == ['b', 'z']
+
+
+def test_ui_issue_copy_location_helper():
+    result = run_ui('''
+      const issue = {
+        locations: [
+          {path: '', line: '1'},
+          {path: 'C:/src/zero.py', line: '0'},
+          {path: 'C:/src/first.py', line: '7'},
+          {path: 'C:/src/second.py', line: '8'}
+        ]
+      };
+      return {
+        valid: issueCopyLocationText(issue),
+        noLocation: issueCopyLocationText({locations: []}),
+        noLine: issueCopyLocationText({locations: [{path: 'C:/src/no-line.py', line: ''}]}),
+        stringLine: issueCopyLocationText({locations: [{path: 'C:/src/string.py', line: '12'}]})
+      };
+    ''')
+    assert result == {
+        'valid': 'C:/src/first.py:7',
+        'noLocation': '',
+        'noLine': '',
+        'stringLine': 'C:/src/string.py:12',
+    }
+
+
+def test_ui_issue_copy_location_button_and_status():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, className: '', textContent: '', value: '', checked: false, disabled: false,
+          hidden: false, children: [], attrs: {}, dataset: {}, listeners: {},
+          classList: {
+            toggle(name, on) { if (on) el.attrs[name] = true; else delete el.attrs[name]; },
+            remove(name) { delete el.attrs[name]; },
+            add(name) { el.attrs[name] = true; }
+          },
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children; },
+          querySelectorAll() { return []; },
+          contains(node) { return this.children.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = makeElement(id);
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const copied = [];
+      globalThis.navigator = {
+        clipboard: {writeText: async (value) => { copied.push(value); }}
+      };
+      state.audit = {audit_id: 'audit-1', root: 'C:/src', status: 'completed'};
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.ready = true;
+      state.batchReviewing = false;
+      const issue = {
+        id: 'issue-1', title: 'Finding 1', severity: 'high', category: 'other',
+        locations: [
+          {path: 'C:/src/zero.py', line: '0'},
+          {path: 'C:/src/first.py', line: '7'},
+          {path: 'C:/src/second.py', line: '8'}
+        ]
+      };
+      const findButton = (root) => {
+        for (const child of root.children || []) {
+          if (String(child.className || '').includes('issue-copy-location')) return child;
+          const found = findButton(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const card = issueCard(issue);
+      const button = findButton(card);
+      const enabled = button && button.disabled === false;
+      document.activeElement = button;
+      await button.listeners.click();
+      const success = {
+        copied: copied.slice(),
+        status: document.getElementById('issue-copy-status').textContent,
+        focused: document.activeElement === button
+      };
+      navigator.clipboard.writeText = async () => { throw new Error('secret snippet'); };
+      await button.listeners.click();
+      const status = document.getElementById('issue-copy-status');
+      const failure = {
+        status: status.textContent,
+        failed: Boolean(status.attrs.error),
+        focused: document.activeElement === button
+      };
+      const noLocation = {
+        id: 'issue-2', title: 'Finding 2', severity: 'low', category: 'other',
+        locations: [{path: 'C:/src/no-line.py', line: ''}]
+      };
+      const disabledButton = findButton(issueCard(noLocation));
+      return {enabled, success, failure, disabled: disabledButton.disabled};
+    })();
+    ''')
+    assert result == {
+        'enabled': True,
+        'success': {
+            'copied': ['C:/src/first.py:7'],
+            'status': '已复制 C:/src/first.py:7',
+            'focused': True,
+        },
+        'failure': {
+            'status': '复制失败，请检查浏览器剪贴板权限。',
+            'failed': True,
+            'focused': True,
+        },
+        'disabled': True,
+    }
