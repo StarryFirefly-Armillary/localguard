@@ -1877,9 +1877,11 @@ def test_ui_compare_filter_helpers():
         removed: {count: 0, issues: []},
         unchanged: {count: 2, issues: [
           {issue_id: 'b', rule_id: 'lg.b', scanner: 'gitleaks', path: 'src/b.py',
-           base_review_status: 'unreviewed', current_review_status: 'confirmed'},
+           severity: 'high', base_review_status: 'unreviewed',
+           current_review_status: 'confirmed'},
           {issue_id: 'c', rule_id: 'lg.c', scanner: 'semgrep', path: 'src/c.py',
-           base_review_status: 'confirmed', current_review_status: 'confirmed'}
+           severity: 'low', base_review_status: 'confirmed',
+           current_review_status: 'confirmed'}
         ]}
       };
       return {
@@ -1889,12 +1891,17 @@ def test_ui_compare_filter_helpers():
         byPath: filteredCompareItems(data, 'added', 'src/a', false).length,
         changed: filteredCompareItems(data, 'unchanged', '', true).map((item) => item.issue_id),
         all: filteredCompareItems(data, 'unchanged', '', false).map((item) => item.issue_id),
-        count: compareFilterCount(3, 1)
+        bySeverity: filteredCompareItems(data, 'unchanged', '', false, 'high')
+          .map((item) => item.issue_id),
+        combined: filteredCompareItems(data, 'unchanged', 'src/b', true, 'high')
+          .map((item) => item.issue_id),
+        count: compareFilterCount(3, 2, 1)
       };
     ''')
     assert result == {
         'byId': 1, 'byRule': 1, 'byScanner': 1, 'byPath': 1,
-        'changed': ['b'], 'all': ['b', 'c'], 'count': '显示 1 / 3 条',
+        'changed': ['b'], 'all': ['b', 'c'], 'bySeverity': ['b'], 'combined': ['b'],
+        'count': '总数 3 / 严重度 2 / 可见 1',
     }
 
 
@@ -1924,6 +1931,7 @@ def test_ui_compare_filter_render_and_reset():
       };
       state.compareGroup = 'unchanged';
       state.compareFilter = 'nomatch';
+      state.compareSeverity = 'high';
       state.compareStatusChangedOnly = true;
       renderComparison();
       const unchanged = {
@@ -1935,6 +1943,7 @@ def test_ui_compare_filter_render_and_reset():
       renderComparison();
       const addedStatusLabelHidden = document.getElementById('compare-status-change-label').hidden;
       state.compareFilter = 'src/b';
+      state.compareSeverity = 'low';
       state.compareStatusChangedOnly = true;
       resetCompareFilters(false);
       return {
@@ -1942,20 +1951,23 @@ def test_ui_compare_filter_render_and_reset():
         addedStatusLabelHidden,
         reset: {
           filter: state.compareFilter,
+          severity: state.compareSeverity,
           changedOnly: state.compareStatusChangedOnly,
           input: document.getElementById('compare-filter').value,
+          severitySelect: document.getElementById('compare-severity-filter').value,
           checkbox: document.getElementById('compare-status-change').checked
         }
       };
     ''')
     assert result['unchanged'] == {
-        'count': '显示 0 / 1 条',
+        'count': '总数 1 / 严重度 1 / 可见 0',
         'lines': ['没有匹配的对比结果。'],
         'statusLabelHidden': False,
     }
     assert result['addedStatusLabelHidden'] is True
     assert result['reset'] == {
-        'filter': '', 'changedOnly': False, 'input': '', 'checkbox': False,
+        'filter': '', 'severity': 'all', 'changedOnly': False,
+        'input': '', 'severitySelect': 'all', 'checkbox': False,
     }
 
 

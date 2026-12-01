@@ -27,7 +27,8 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
-    compareFilter: '', compareStatusChangedOnly: false, exportingFilteredCompareCsv: false,
+    compareFilter: '', compareSeverity: 'all', compareStatusChangedOnly: false,
+    exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
@@ -682,8 +683,11 @@
     $('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';
     syncCompareFilterControls();
     const all = compareItems(result, state.compareGroup);
+    const severityItems = filteredCompareItems(result, state.compareGroup,
+      '', false, state.compareSeverity);
     const items = visibleCompareItems();
-    $('compare-filter-count').textContent = compareFilterCount(all.length, items.length);
+    $('compare-filter-count').textContent = compareFilterCount(
+      all.length, severityItems.length, items.length);
     updateCompareFilterExport();
     list.replaceChildren(...items.map((item) => node('li', 'mono', compareFindingLine(item))));
     if (!all.length) list.append(node('li', 'muted', '当前分组为空。'));
@@ -1061,9 +1065,14 @@
     const current = item?.current_review_status;
     return Boolean(base && current && base !== current);
   }
-  function filteredCompareItems(result, group, query = '', changedOnly = false) {
+  function compareSeverityMatches(item, severity) {
+    return !severity || severity === 'all'
+      || text(item?.severity).toLowerCase() === severity;
+  }
+  function filteredCompareItems(result, group, query = '', changedOnly = false, severity = 'all') {
     const needle = text(query).trim().toLowerCase();
     return compareItems(result, group).filter((item) => {
+      if (!compareSeverityMatches(item, severity)) return false;
       if (group === 'unchanged' && changedOnly && !compareReviewChanged(item)) return false;
       if (!needle) return true;
       return ['issue_id', 'rule_id', 'scanner', 'path']
@@ -1072,7 +1081,7 @@
   }
   function visibleCompareItems() {
     return filteredCompareItems(state.comparison, state.compareGroup,
-      state.compareFilter, state.compareStatusChangedOnly);
+      state.compareFilter, state.compareStatusChangedOnly, state.compareSeverity);
   }
   function compareSelectionMatches() {
     const base = text($('compare-base')?.value);
@@ -1088,17 +1097,20 @@
       || state.exportingCompareCsv || state.exportingFilteredCompareCsv
       || !compareSelectionMatches() || visibleCompareItems().length === 0;
   }
-  function compareFilterCount(total, shown) {
-    return `显示 ${shown} / ${total} 条`;
+  function compareFilterCount(total, severityMatches, shown) {
+    return `总数 ${total} / 严重度 ${severityMatches} / 可见 ${shown}`;
   }
   function syncCompareFilterControls() {
     const input = $('compare-filter');
+    const severity = $('compare-severity-filter');
     const checkbox = $('compare-status-change');
     if (input) input.value = state.compareFilter;
+    if (severity) severity.value = state.compareSeverity;
     if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
   }
   function resetCompareFilters(render = true) {
     state.compareFilter = '';
+    state.compareSeverity = 'all';
     state.compareStatusChangedOnly = false;
     syncCompareFilterControls();
     if (render) renderComparison();
@@ -2134,6 +2146,10 @@
   });
   $('compare-filter').addEventListener('input', (event) => {
     state.compareFilter = event.target.value;
+    renderComparison();
+  });
+  $('compare-severity-filter').addEventListener('change', (event) => {
+    state.compareSeverity = event.target.value;
     renderComparison();
   });
   $('compare-status-change').addEventListener('change', (event) => {
