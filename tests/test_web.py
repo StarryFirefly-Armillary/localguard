@@ -1919,7 +1919,8 @@ def test_ui_compare_filter_render_and_reset():
           return elements[id];
         },
         createElement: (tag) => ({
-          tag, className: '', textContent: '', dataset: {},
+          tag, className: '', textContent: '', dataset: {}, children: [],
+          append(...children) { this.children.push(...children); },
           setAttribute(name, value) { this.attrs = {...(this.attrs || {}), [name]: value}; },
           removeAttribute(name) { if (this.attrs) delete this.attrs[name]; },
           focus() {}
@@ -2265,7 +2266,9 @@ def test_ui_compare_list_keyboard_focus_and_filter_reset():
       state.exportingFilteredCompareCsv = false;
       renderComparison();
       const list = document.getElementById('compare-list');
-      list.querySelectorAll = () => list.items;
+      list.querySelectorAll = (selector) => (
+        selector === 'li[data-compare-index]' ? list.items : []
+      );
       const snapshot = () => ({
         index: state.compareFocusIndex,
         active: list.items.indexOf(document.activeElement),
@@ -2305,3 +2308,117 @@ def test_ui_compare_list_keyboard_focus_and_filter_reset():
         'tabIndexes': [0, -1, -1],
     }
     assert result['prevented'] == 4
+
+
+def test_ui_compare_location_text():
+    result = run_ui('''
+      return {
+        full: compareLocationText({path: 'C:/src/a.py', line: 12}),
+        pathOnly: compareLocationText({path: 'C:/src/a.py', line: ''}),
+        missing: compareLocationText({path: '', line: 12})
+      };
+    ''')
+    assert result == {
+        'full': 'C:/src/a.py:12', 'pathOnly': 'C:/src/a.py', 'missing': '',
+    }
+
+
+def test_ui_compare_copy_button_focus_and_errors():
+    result = run_ui('''
+      return (async () => {
+        const elements = {};
+        const makeElement = (tag = '') => {
+          const el = {
+            tag, className: '', textContent: '', value: '', checked: false,
+            hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+            listeners: {},
+            querySelectorAll: () => [],
+            contains(node) { return this.items.includes(node); },
+            append(...children) { this.children.push(...children); },
+            replaceChildren(...children) { this.items = children; },
+            setAttribute(name, value) { this.attrs[name] = value; },
+            removeAttribute(name) { delete this.attrs[name]; },
+            focus() { globalThis.document.activeElement = this; },
+            addEventListener(type, handler) { this.listeners[type] = handler; }
+          };
+          el.classList = {
+            toggle(name, on) { if (on) el.attrs[name] = true; else delete el.attrs[name]; }
+          };
+          return el;
+        };
+        globalThis.document = {
+          activeElement: null,
+          getElementById: (id) => {
+            if (!elements[id]) elements[id] = makeElement(id);
+            return elements[id];
+          },
+          createElement: (tag) => makeElement(tag)
+        };
+        const copied = [];
+        globalThis.navigator = {
+          clipboard: {writeText: async (value) => { copied.push(value); }}
+        };
+        document.getElementById('compare-base').value = 'base-1';
+        document.getElementById('compare-current').value = 'current-1';
+        const issueAt = (id, line) => ({
+          issue_id: id, path: `C:/src/${id}.py`, line, rule_id: 'lg.rule', scanner: 'semgrep'
+        });
+        state.comparison = {
+          base_audit_id: 'base-1', current_audit_id: 'current-1',
+          added: {count: 3, issues: [issueAt('a', 1), issueAt('b', 2), issueAt('c', 3)]},
+          removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+        };
+        state.compareGroup = 'added';
+        state.compareFilter = '';
+        state.compareSeverity = 'all';
+        state.compareStatusChangedOnly = false;
+        state.ready = true;
+        state.comparing = false;
+        state.exportingCompareCsv = false;
+        state.exportingFilteredCompareCsv = false;
+        renderComparison();
+        const list = document.getElementById('compare-list');
+        list.querySelectorAll = (selector) => (
+          selector === 'li[data-compare-index]' ? list.items : []
+        );
+        const button = list.items[1].children[1];
+        const buttonEnabled = button.disabled === false;
+        document.activeElement = button;
+        await button.listeners.click();
+        const success = {
+          copied: copied.slice(),
+          status: document.getElementById('compare-copy-status').textContent,
+          active: list.items.indexOf(document.activeElement),
+          current: list.items.map((item) => item.attrs['aria-current'] || null)
+        };
+        navigator.clipboard.writeText = async () => { throw new Error('denied'); };
+        const secondButton = list.items[2].children[1];
+        document.activeElement = secondButton;
+        await secondButton.listeners.click();
+        const failure = {
+          status: document.getElementById('compare-copy-status').textContent,
+          failed: Boolean(document.getElementById('compare-copy-status').attrs.error),
+          active: list.items.indexOf(document.activeElement)
+        };
+        handleCompareListKeydown({
+          key: 'ArrowDown', target: button, preventDefault() {}
+        });
+        return {
+          buttonEnabled, success, failure,
+          keyboardFromButton: state.compareFocusIndex
+        };
+      })();
+    ''')
+    assert result['buttonEnabled'] is True
+    assert result['success'] == {
+        'copied': ['C:/src/b.py:2'],
+        'status': '已复制 C:/src/b.py:2',
+        'active': 1,
+        'current': [None, 'true', None],
+    }
+    assert result['failure'] == {
+        'status': '复制失败：denied',
+        'failed': True,
+        'active': 2,
+    }
+    assert result['keyboardFromButton'] == 2

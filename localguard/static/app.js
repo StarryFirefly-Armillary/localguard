@@ -8,6 +8,7 @@
   const SCANNERS = ['patterns', 'semgrep', 'gitleaks', 'gosec', 'cppcheck', 'pip-audit', 'grype'];
   const TERMINAL = new Set(['completed', 'complete', 'done', 'finished', 'succeeded', 'success', 'failed', 'error', 'cancelled', 'canceled']);
   const FAILED = new Set(['failed', 'error', 'cancelled', 'canceled']);
+  let compareCopyTimer = null;
   const SEVERITIES = { critical: '严重', high: '高危', medium: '中危', low: '低危', info: '提示', unknown: '未分级' };
   const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
   const CATEGORIES = { credential_leak: '凭据泄漏', injection: '注入风险', backdoor: '可疑后门', dependency_cve: '依赖漏洞', misconfig: '配置风险', other: '其他风险' };
@@ -692,7 +693,14 @@
     const focusWasInList = typeof list.contains === 'function'
       && document.activeElement && list.contains(document.activeElement);
     const nodes = items.map((item, index) => {
-      const itemNode = node('li', 'mono', compareFindingLine(item));
+      const itemNode = node('li', 'mono');
+      itemNode.append(node('span', '', compareFindingLine(item)));
+      const copyButton = node('button', 'text-button compare-copy-location', '复制定位');
+      copyButton.type = 'button';
+      copyButton.dataset.compareIndex = String(index);
+      copyButton.disabled = !compareLocationText(item);
+      copyButton.addEventListener('click', () => copyCompareLocation(item, index));
+      itemNode.append(copyButton);
       itemNode.dataset.compareIndex = String(index);
       itemNode.tabIndex = index === 0 ? 0 : -1;
       if (index === 0) itemNode.setAttribute('aria-current', 'true');
@@ -1111,6 +1119,44 @@
   function compareFilterCount(total, severityMatches, shown) {
     return `总数 ${total} / 严重度 ${severityMatches} / 可见 ${shown}`;
   }
+  function compareLocationText(item) {
+    const path = text(item?.path).trim();
+    const line = text(item?.line).trim();
+    if (!path) return '';
+    return line ? `${path}:${line}` : path;
+  }
+  function setCompareCopyStatus(message, failed = false) {
+    const status = $('compare-copy-status');
+    if (!status) return;
+    status.textContent = message;
+    status.classList.toggle('error', failed);
+    announce(message);
+    if (compareCopyTimer) clearTimeout(compareCopyTimer);
+    compareCopyTimer = setTimeout(() => {
+      if (status.textContent !== message) return;
+      status.textContent = '';
+      status.classList.remove('error');
+    }, 3000);
+  }
+  async function copyCompareLocation(item, index) {
+    const location = compareLocationText(item);
+    if (!location) {
+      setCompareCopyStatus('当前结果没有可复制的定位。', true);
+      setCompareFocus(index);
+      return;
+    }
+    try {
+      if (!navigator?.clipboard?.writeText) {
+        throw new Error('当前浏览器不支持剪贴板写入。');
+      }
+      await navigator.clipboard.writeText(location);
+      setCompareCopyStatus(`已复制 ${location}`);
+    } catch (error) {
+      setCompareCopyStatus(`复制失败：${readable(error)}`, true);
+    } finally {
+      setCompareFocus(index);
+    }
+  }
   function compareFocusIndexFor(key, current, total) {
     if (total <= 0) return -1;
     const from = current >= 0 && current < total ? current : 0;
@@ -1123,7 +1169,7 @@
   function compareListNodes() {
     const list = $('compare-list');
     if (!list || typeof list.querySelectorAll !== 'function') return [];
-    return Array.from(list.querySelectorAll('[data-compare-index]'));
+    return Array.from(list.querySelectorAll('li[data-compare-index]'));
   }
   function setCompareFocus(index, focus = true) {
     const nodes = compareListNodes();
