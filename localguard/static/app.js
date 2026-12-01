@@ -1088,6 +1088,25 @@
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
     return `localguard-${safe}-filtered.csv`;
   }
+  function safeCsvToken(value, fallback) {
+    return text(value, '').replace(/[^a-zA-Z0-9_\-\u4e00-\u9fff.]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 80) || fallback;
+  }
+  function groupCsvFilename(auditId, mode, name) {
+    const safeAudit = safeCsvToken(auditId, 'audit');
+    const safeMode = safeCsvToken(mode, 'group');
+    const safeName = safeCsvToken(name, 'group');
+    return `localguard-${safeAudit}-group-${safeMode}-${safeName}.csv`;
+  }
+  function issueGroupHasValidLocation(group) {
+    return group.items.some((issue) => Boolean(issueCopyLocationText(issue)));
+  }
+  function issueGroupExportIds(group) {
+    return group.items.map((issue) => issue.id).filter(Boolean);
+  }
+  function issueGroupExportDisabled(group, key) {
+    return !state.ready || isActive() || state.exportingFilteredCsv
+      || isIssueGroupCollapsed(key) || !issueGroupHasValidLocation(group);
+  }
   function reviewHistoryExportFilename(auditId) {
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
     return `localguard-review-history-${safe}.csv`;
@@ -1782,7 +1801,16 @@
           toggleIssueGroupCollapsed(key);
           renderIssues();
         });
-        section.append(toggle);
+        const exportButton = node('button', 'button text-button issue-group-export', '导出本组');
+        exportButton.type = 'button';
+        exportButton.dataset.focusKey = `issue-group-export:${key}`;
+        exportButton.dataset.groupMode = mode;
+        exportButton.dataset.groupName = group.name;
+        exportButton.disabled = issueGroupExportDisabled(group, key);
+        exportButton.addEventListener('click', () => {
+          exportGroupCsv(state.audit?.audit_id, mode, group.name, issueGroupExportIds(group), exportButton);
+        });
+        section.append(toggle, exportButton);
         if (!isIssueGroupCollapsed(key)) group.items.forEach((issue) => section.append(issueCard(issue)));
         list.append(section);
       });
@@ -2553,6 +2581,36 @@
     } finally {
       state.exportingFilteredCsv = false;
       updateControls();
+    }
+  }
+
+  async function exportGroupCsv(auditId, mode, name, issueIds, button) {
+    if (!state.ready || !auditId || isActive() || state.exportingFilteredCsv || !issueIds.length) return;
+    state.exportingFilteredCsv = true;
+    updateControls();
+    renderIssues();
+    alertIn('export-alert', '');
+    try {
+      const result = await request(`/api/audits/${encodeURIComponent(auditId)}/export.csv`, {
+        method: 'POST', body: { issue_ids: issueIds }, blob: true
+      });
+      if (!result.blob) throw new ApiError('分组结果 CSV 接口未返回可下载的文件。');
+      const url = URL.createObjectURL(result.blob);
+      const anchor = node('a');
+      anchor.href = url;
+      anchor.download = groupCsvFilename(auditId, mode, name);
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      announce(`分组结果 CSV 已交给浏览器下载：${name}`);
+    } catch (error) {
+      alertIn('export-alert', readable(error), () => exportGroupCsv(auditId, mode, name, issueIds, button), '重试分组结果导出');
+    } finally {
+      state.exportingFilteredCsv = false;
+      updateControls();
+      renderIssues();
+      button?.focus({ preventScroll: true });
     }
   }
 

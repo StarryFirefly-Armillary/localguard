@@ -4240,3 +4240,222 @@ def test_ui_issue_group_severity_stats_render_updates():
             'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 已复核 0/2',
         ],
     }
+
+
+def test_ui_group_export_helpers():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      const issue = (id, line) => ({
+        id, title: `Finding ${id}`, severity: 'high', category: 'other',
+        review: 'unreviewed', locations: line ? [{path: 'src/a.py', line}] : []
+      });
+      const group = {name: 'src/a.py', items: [issue('issue-a', '11'), issue('issue-b', '')]};
+      const invalidGroup = {name: 'src/x.py', items: [issue('issue-x', '')]};
+      const key = issueGroupKey('file', group.name);
+      state.ready = true;
+      state.audit = {status: 'completed'};
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      state.exportingFilteredCsv = false;
+      const initial = issueGroupExportDisabled(group, key);
+      const ids = issueGroupExportIds(group);
+      const filename = groupCsvFilename('audit/1', 'file', group.name);
+      state.issueCollapsedGroups.add(key);
+      const collapsed = issueGroupExportDisabled(group, key);
+      state.issueCollapsedGroups.clear();
+      state.exportingFilteredCsv = true;
+      const exporting = issueGroupExportDisabled(group, key);
+      state.exportingFilteredCsv = false;
+      state.ready = false;
+      const notReady = issueGroupExportDisabled(group, key);
+      state.ready = true;
+      const invalid = issueGroupExportDisabled(invalidGroup, issueGroupKey('file', invalidGroup.name));
+      return {initial, ids, filename, collapsed, exporting, notReady, invalid};
+    ''')
+    assert result == {
+        'initial': False,
+        'ids': ['issue-a', 'issue-b'],
+        'filename': 'localguard-audit_1-group-file-src_a.py.csv',
+        'collapsed': True,
+        'exporting': True,
+        'notReady': True,
+        'invalid': True,
+    }
+
+
+def test_ui_group_export_button_render_and_click():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      const captured = [];
+      exportGroupCsv = (...args) => { captured.push(args.slice(0, 4)); };
+      const issue = (id, line) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity: 'high', category: 'other',
+        rule_id: 'lg.rule.a', review: 'unreviewed',
+        locations: line ? [{path: 'src/a.py', line}] : []
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', '11'), issue('b', '22')]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      renderIssues();
+      const list = document.getElementById('issues-list');
+      const initial = list.items.map((section) => ({
+        text: section.children[0]?.textContent,
+        exportText: section.children[1]?.textContent,
+        disabled: section.children[1]?.disabled
+      }));
+      list.items[0].children[1].listeners.click();
+      state.issueCollapsedGroups.add('file:src/a.py');
+      renderIssues();
+      const collapsedDisabled = document.getElementById('issues-list').items[0].children[1].disabled;
+      return {initial, captured, collapsedDisabled};
+    ''')
+    assert result == {
+        'initial': [
+            {
+                'text': 'src/a.py · 2 条 · 高危 2 · 已复核 0/2',
+                'exportText': '导出本组',
+                'disabled': False,
+            }
+        ],
+        'captured': [['audit-1', 'file', 'src/a.py', ['issue-a', 'issue-b']]],
+        'collapsedDisabled': True,
+    }
+
+
+def test_ui_group_export_uses_post_and_group_filename():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, dataset: {}, attrs: {}, listeners: {},
+          classList: {toggle() {}, remove() {}, add() {}},
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; },
+          click() { this.clicked = true; },
+          remove() { this.removed = true; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { globalThis.document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const calls = [];
+      request = async (url, options) => { calls.push({url, options}); return {blob: {size: 7}}; };
+      globalThis.URL = {createObjectURL: () => 'blob:group', revokeObjectURL: () => {}};
+      alertIn = () => {};
+      announce = () => {};
+      updateControls = () => {};
+      renderIssues = () => {};
+      state.ready = true;
+      state.audit = {status: 'completed'};
+      state.exportingFilteredCsv = false;
+      const button = makeElement('button');
+      await exportGroupCsv('audit-1', 'file', 'src/a.py', ['issue-a', 'issue-b'], button);
+      return {
+        calls,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: document.activeElement === button,
+        exporting: state.exportingFilteredCsv
+      };
+    })();
+    ''')
+    assert result == {
+        'calls': [{
+            'url': '/api/audits/audit-1/export.csv',
+            'options': {
+                'method': 'POST',
+                'body': {'issue_ids': ['issue-a', 'issue-b']},
+                'blob': True,
+            },
+        }],
+        'download': 'localguard-audit-1-group-file-src_a.py.csv',
+        'clicked': True,
+        'removed': True,
+        'focused': True,
+        'exporting': False,
+    }
