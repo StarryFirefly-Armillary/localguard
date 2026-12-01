@@ -1722,9 +1722,10 @@
     const collapsed = issueGroupCollapsedCount(groups, mode);
     const visible = issueDisplayItems();
     const reviewed = visible.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+    const unreviewed = visible.filter((issue) => reviewOf(issue) === 'unreviewed').length;
     const decisions = issueGroupDecisionCounts(visible);
     const stats = issueGroupSeverityStats(visible);
-    return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed} · 确认 ${decisions.confirmed} · 误报 ${decisions.falsePositive}${stats ? ` · ${stats}` : ''}`;
+    return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed} · 未复核 ${unreviewed} · 确认 ${decisions.confirmed} · 误报 ${decisions.falsePositive}${stats ? ` · ${stats}` : ''}`;
   }
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');

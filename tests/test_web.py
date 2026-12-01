@@ -4510,12 +4510,12 @@ def test_ui_issue_group_summary_helper():
     ''')
     assert result == {
         'flat': '',
-        'all': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
-        'collapsed': '分组 2 · 折叠 1 · 可见 1 · 已复核 0 · 确认 0 · 误报 0 · 高危 1',
-        'expanded': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
-        'modeIsolated': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
-        'filtered': '分组 1 · 可见 1 · 已复核 0 · 确认 0 · 误报 0 · 高危 1',
-        'reviewed': '分组 2 · 可见 3 · 已复核 2 · 确认 2 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'all': '分组 2 · 可见 3 · 已复核 1 · 未复核 2 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'collapsed': '分组 2 · 折叠 1 · 可见 1 · 已复核 0 · 未复核 1 · 确认 0 · 误报 0 · 高危 1',
+        'expanded': '分组 2 · 可见 3 · 已复核 1 · 未复核 2 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'modeIsolated': '分组 2 · 可见 3 · 已复核 1 · 未复核 2 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'filtered': '分组 1 · 可见 1 · 已复核 0 · 未复核 1 · 确认 0 · 误报 0 · 高危 1',
+        'reviewed': '分组 2 · 可见 3 · 已复核 2 · 未复核 1 · 确认 2 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
     }
 
 
@@ -4619,10 +4619,10 @@ def test_ui_issue_group_summary_render_updates():
     ''')
     assert result == {
         'flat': {'hidden': True, 'text': '', 'exportDisabled': True, 'includeCollapsed': True, 'checkboxDisabled': True},
-        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
-        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
-        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
-        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 未复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 未复核 0 · 确认 0 · 误报 0', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 未复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
+        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 未复核 0 · 确认 1 · 误报 1 · 严重 1 · 低危 1', 'exportDisabled': False, 'includeCollapsed': True, 'checkboxDisabled': False},
     }
 
 
