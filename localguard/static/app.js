@@ -1600,6 +1600,26 @@
     const visible = new Set(state.visibleIssueIds || []);
     return [...state.selectedIssues].filter((id) => visible.has(id));
   }
+  function setAllIssueGroupsCollapsed(collapsed) {
+    const mode = issueGroupMode();
+    if (mode === 'flat') return;
+    if (collapsed) {
+      groupIssuesBy(visibleIssues(), mode)
+        .forEach((group) => state.issueCollapsedGroups.add(issueGroupKey(mode, group.name)));
+      return;
+    }
+    const prefix = `${mode}:`;
+    [...state.issueCollapsedGroups].forEach((key) => {
+      if (key.startsWith(prefix)) state.issueCollapsedGroups.delete(key);
+    });
+  }
+  function updateIssueGroupBulkButtons() {
+    const active = issueGroupMode() !== 'flat';
+    const collapse = $('issue-collapse-all');
+    const expand = $('issue-expand-all');
+    if (collapse) collapse.disabled = !active;
+    if (expand) expand.disabled = !active;
+  }
 
   function findingsFilterOptions(list) {
     const rules = new Set();
@@ -1716,6 +1736,7 @@
     $('filtered-count').textContent = String(items.length);
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     updateIssueBulkCopyButton(items.length);
+    updateIssueGroupBulkButtons();
     $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -1727,11 +1748,6 @@
       else if (state.audit && FAILED.has(String(state.audit.status).toLowerCase())) { title = '尚无可展示的发现'; description = '审查未完整完成，请先检查上方错误与覆盖提醒。'; }
       else if (state.audit) { title = '当前范围内未报告问题'; description = '这不代表项目不存在风险。请检查扫描器覆盖、不可用项和截断提示。'; }
       empty.append(node('div', 'code-symbol', all.length ? '∅' : '{ }'), node('h4', '', title), node('p', '', description));
-      list.append(empty);
-    } else if (!items.length) {
-      const empty = node('div', 'empty-state');
-      empty.append(node('div', 'code-symbol', '∅'), node('h4', '', '当前分组均已折叠'),
-                   node('p', '', '展开分组后可查看问题。'));
       list.append(empty);
     } else if (issueGroupMode() !== 'flat') {
       const mode = issueGroupMode();
@@ -1752,6 +1768,11 @@
         if (!isIssueGroupCollapsed(key)) group.items.forEach((issue) => section.append(issueCard(issue)));
         list.append(section);
       });
+    } else if (!items.length) {
+      const empty = node('div', 'empty-state');
+      empty.append(node('div', 'code-symbol', '∅'), node('h4', '', '没有可见问题'),
+                   node('p', '', '所有分组均已折叠，或当前筛选没有匹配项。'));
+      list.append(empty);
     } else items.forEach((issue) => list.append(issueCard(issue)));
     list.scrollTop = scrollTop;
     if (focusKey && list.contains(focus) === false) {
@@ -2574,6 +2595,14 @@
   });
   $('issue-group-mode').addEventListener('change', (event) => {
     state.issueGroupMode = issueGroupModeFromValue(event.target.value);
+    renderIssues();
+  });
+  $('issue-collapse-all').addEventListener('click', () => {
+    setAllIssueGroupsCollapsed(true);
+    renderIssues();
+  });
+  $('issue-expand-all').addEventListener('click', () => {
+    setAllIssueGroupsCollapsed(false);
     renderIssues();
   });
   $('compare-run').addEventListener('click', runAuditComparison);
