@@ -4653,3 +4653,154 @@ def test_ui_issue_group_decision_counts_helper():
         'counts': {'confirmed': 1, 'falsePositive': 1},
         'label': 'src/a.py · 4 条 · 高危 4 · 确认 1 · 误报 1 · 已复核 2/4',
     }
+
+
+def test_ui_group_select_all_helper():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', disabled: true, dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      renderIssues = () => {};
+      updateControls = () => {};
+      const issue = (id) => ({id, title: `Finding ${id}`, severity: 'high',
+        category: 'other', locations: [{path: 'src/a.py', line: '7'}]});
+      const group = {name: 'src/a.py', items: [issue('issue-a'), issue('issue-b')]};
+      const key = issueGroupKey('file', group.name);
+      state.ready = true;
+      state.audit = {status: 'completed'};
+      state.selectedIssues = new Set(['issue-c']);
+      const initial = issueGroupSelectAllDisabled(group, key);
+      selectAllIssuesInGroup(group);
+      const selected = [...state.selectedIssues].sort();
+      state.issueCollapsedGroups.add(key);
+      const collapsed = issueGroupSelectAllDisabled(group, key);
+      state.issueCollapsedGroups.clear();
+      state.ready = false;
+      const notReady = issueGroupSelectAllDisabled(group, key);
+      state.ready = true;
+      const empty = issueGroupSelectAllDisabled({name: 'empty', items: []}, 'file:empty');
+      return {initial, selected, collapsed, notReady, empty};
+    ''')
+    assert result == {
+        'initial': False,
+        'selected': ['issue-a', 'issue-b', 'issue-c'],
+        'collapsed': True,
+        'notReady': True,
+        'empty': True,
+    }
+
+
+def test_ui_group_select_all_render_and_batch_sync():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, path) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity: 'high', category: 'other',
+        review: 'unreviewed', locations: [{path, line: '7'}]
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'src/a.py'), issue('b', 'src/a.py'), issue('c', 'src/c.py')]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      renderIssues();
+      const list = document.getElementById('issues-list');
+      const initial = list.items[0].children[2]?.textContent;
+      list.items[0].children[2].listeners.click();
+      const selected = {
+        ids: [...state.selectedIssues].sort(),
+        count: document.getElementById('selected-count').textContent,
+        selectAllChecked: document.getElementById('select-all-issues').checked,
+        batchConfirmDisabled: document.getElementById('batch-confirm').disabled,
+        batchFalseDisabled: document.getElementById('batch-false-positive').disabled
+      };
+      state.issueCollapsedGroups.add('file:src/a.py');
+      renderIssues();
+      const collapsed = {
+        buttonDisabled: document.getElementById('issues-list').items[0].children[2].disabled,
+        count: document.getElementById('selected-count').textContent,
+        ids: selectedVisibleIssueIds()
+      };
+      return {initial, selected, collapsed};
+    ''')
+    assert result == {
+        'initial': '全选本组',
+        'selected': {
+            'ids': ['issue-a', 'issue-b'],
+            'count': '2',
+            'selectAllChecked': False,
+            'batchConfirmDisabled': False,
+            'batchFalseDisabled': False,
+        },
+        'collapsed': {
+            'buttonDisabled': True,
+            'count': '0',
+            'ids': [],
+        },
+    }

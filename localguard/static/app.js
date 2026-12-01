@@ -1107,6 +1107,14 @@
     return !state.ready || isActive() || state.exportingFilteredCsv
       || isIssueGroupCollapsed(key) || !issueGroupHasValidLocation(group);
   }
+  function issueGroupSelectAllDisabled(group, key) {
+    return !state.ready || isActive() || isIssueGroupCollapsed(key) || !group.items.length;
+  }
+  function selectAllIssuesInGroup(group) {
+    group.items.forEach((issue) => { if (issue.id) state.selectedIssues.add(issue.id); });
+    renderIssues();
+    updateControls();
+  }
   function reviewHistoryExportFilename(auditId) {
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
     return `localguard-review-history-${safe}.csv`;
@@ -1842,7 +1850,14 @@
         exportButton.addEventListener('click', () => {
           exportGroupCsv(state.audit?.audit_id, mode, group.name, issueGroupExportIds(group), exportButton);
         });
-        section.append(toggle, exportButton);
+        const selectAllButton = node('button', 'button text-button issue-group-select-all', '全选本组');
+        selectAllButton.type = 'button';
+        selectAllButton.dataset.focusKey = `issue-group-select-all:${key}`;
+        selectAllButton.dataset.groupMode = mode;
+        selectAllButton.dataset.groupName = group.name;
+        selectAllButton.disabled = issueGroupSelectAllDisabled(group, key);
+        selectAllButton.addEventListener('click', () => selectAllIssuesInGroup(group));
+        section.append(toggle, exportButton, selectAllButton);
         if (!isIssueGroupCollapsed(key)) group.items.forEach((issue) => section.append(issueCard(issue)));
         list.append(section);
       });
