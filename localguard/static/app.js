@@ -27,6 +27,7 @@
     exportingReviewHistory: false, exportingFilteredCsv: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
+    issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
     compareScanner: 'all', compareRule: 'all', compareStatusChangedOnly: false,
@@ -271,11 +272,14 @@
       || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
-    const batchReady = state.ready && !isActive() && !state.batchReviewing && state.selectedIssues.size > 0;
+    const selectedVisibleCount = selectedVisibleIssueIds().length;
+    const batchReady = state.ready && !isActive() && !state.batchReviewing && selectedVisibleCount > 0;
     $('batch-confirm').disabled = !batchReady;
     $('batch-false-positive').disabled = !batchReady;
+    const groupModeSelect = $('issue-group-mode');
+    if (groupModeSelect) groupModeSelect.value = issueGroupMode();
     $('select-all-issues').disabled = !state.ready || isActive() || state.batchReviewing || !state.visibleIssueIds?.length;
-    $('selected-count').textContent = String(state.selectedIssues.size);
+    $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     document.querySelectorAll('.review-button').forEach((button) => {
       button.disabled = !state.ready || !button.dataset.issueId || state.reviewPending.has(button.dataset.issueId);
     });
@@ -766,6 +770,7 @@
       const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);
       state.comparison = result;
       state.compareCollapsedGroups.clear();
+      state.issueCollapsedGroups.clear();
       state.compareGroup = 'added';
       resetCompareFilters(false);
       renderComparison({ focusFirst: true });
@@ -888,6 +893,7 @@
     state.lastArguments = args;
     state.selectedIssue = '';
     state.expandedIssues.clear();
+    state.issueCollapsedGroups.clear();
     state.reviews.clear();
     state.reviewNotes.clear();
     state.reviewMeta.clear();
@@ -1491,11 +1497,14 @@
   }
 
   function locationsOf(issue) { return Array.isArray(issue.locations) ? issue.locations.filter((location) => location && typeof location === 'object') : []; }
-  function issueCopyLocationText(issue) {
-    const location = locationsOf(issue).find((entry) => {
+  function firstValidIssueLocation(issue) {
+    return locationsOf(issue).find((entry) => {
       const line = Number(text(entry.line).trim());
       return text(entry.path).trim() && Number.isInteger(line) && line > 0;
     });
+  }
+  function issueCopyLocationText(issue) {
+    const location = firstValidIssueLocation(issue);
     if (!location) return '';
     return `${text(location.path).trim()}:${Number(text(location.line).trim())}`;
   }
@@ -1542,6 +1551,54 @@
     const scanner = text(entry.scanner || evidence.tool || entry.engine, 'N/A');
     const engine = text(entry.engine, 'N/A');
     return { rule_id: ruleId, scanner, engine };
+  }
+
+  function issueGroupModeFromValue(value) {
+    return value === 'file' || value === 'rule' ? value : 'flat';
+  }
+  function issueGroupMode() {
+    return issueGroupModeFromValue(state.issueGroupMode);
+  }
+  function issueGroupPath(issue) {
+    return text(firstValidIssueLocation(issue)?.path).trim() || '无定位';
+  }
+  function issueGroupRule(issue) {
+    return issueIdentity(issue).rule_id || '无规则';
+  }
+  function issueGroupKey(mode, name) {
+    return `${mode}:${name}`;
+  }
+  function isIssueGroupCollapsed(key) {
+    return state.issueCollapsedGroups.has(key);
+  }
+  function toggleIssueGroupCollapsed(key) {
+    if (state.issueCollapsedGroups.has(key)) state.issueCollapsedGroups.delete(key);
+    else state.issueCollapsedGroups.add(key);
+  }
+  function groupIssuesBy(items, mode) {
+    const groups = new Map();
+    items.forEach((issue) => {
+      const name = mode === 'rule' ? issueGroupRule(issue) : issueGroupPath(issue);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(issue);
+    });
+    return Array.from(groups, ([name, groupItems]) => ({name, items: groupItems}))
+      .sort((left, right) => left.name.localeCompare(right.name));
+  }
+  function issueGroupLabel(name, count) {
+    return `${name} · ${count} 条`;
+  }
+  function issueDisplayItems() {
+    const items = visibleIssues();
+    const mode = issueGroupMode();
+    if (mode === 'flat') return items;
+    return groupIssuesBy(items, mode)
+      .filter((group) => !isIssueGroupCollapsed(issueGroupKey(mode, group.name)))
+      .reduce((all, group) => all.concat(group.items), []);
+  }
+  function selectedVisibleIssueIds() {
+    const visible = new Set(state.visibleIssueIds || []);
+    return [...state.selectedIssues].filter((id) => visible.has(id));
   }
 
   function findingsFilterOptions(list) {
@@ -1592,9 +1649,9 @@
     return filteredFindings(issues(), issueFilters());
   }
   function visibleIssueLocations() {
-    return visibleIssues().map(issueCopyLocationText).filter(Boolean);
+    return issueDisplayItems().map(issueCopyLocationText).filter(Boolean);
   }
-  function updateIssueBulkCopyButton(count = visibleIssues().length) {
+  function updateIssueBulkCopyButton(count = issueDisplayItems().length) {
     const button = $('issue-bulk-copy');
     if (button) button.disabled = count === 0;
   }
@@ -1644,10 +1701,11 @@
     const focusKey = focus?.dataset?.focusKey;
     const all = issues();
     populateFindingFilters(all);
-    const filtered = filteredFindings(all, issueFilters());
+    const filtered = visibleIssues();
+    const items = issueDisplayItems();
     const knownIds = new Set(all.map((issue) => issue.id));
     [...state.selectedIssues].forEach((id) => { if (!knownIds.has(id)) state.selectedIssues.delete(id); });
-    state.visibleIssueIds = filtered.map((issue) => issue.id);
+    state.visibleIssueIds = items.map((issue) => issue.id);
     const selectAll = $('select-all-issues');
     if (selectAll) {
       const selectedVisible = state.visibleIssueIds.filter((id) => state.selectedIssues.has(id)).length;
@@ -1655,10 +1713,10 @@
       selectAll.indeterminate = selectedVisible > 0 && selectedVisible < state.visibleIssueIds.length;
     }
     $('issue-count').textContent = String(all.length);
-    $('filtered-count').textContent = String(filtered.length);
-    $('selected-count').textContent = String(state.selectedIssues.size);
-    updateIssueBulkCopyButton(filtered.length);
-    $('results-note').textContent = state.audit ? `显示 ${filtered.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
+    $('filtered-count').textContent = String(items.length);
+    $('selected-count').textContent = String(selectedVisibleIssueIds().length);
+    updateIssueBulkCopyButton(items.length);
+    $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
       const empty = node('div', 'empty-state');
@@ -1670,7 +1728,31 @@
       else if (state.audit) { title = '当前范围内未报告问题'; description = '这不代表项目不存在风险。请检查扫描器覆盖、不可用项和截断提示。'; }
       empty.append(node('div', 'code-symbol', all.length ? '∅' : '{ }'), node('h4', '', title), node('p', '', description));
       list.append(empty);
-    } else filtered.forEach((issue) => list.append(issueCard(issue)));
+    } else if (!items.length) {
+      const empty = node('div', 'empty-state');
+      empty.append(node('div', 'code-symbol', '∅'), node('h4', '', '当前分组均已折叠'),
+                   node('p', '', '展开分组后可查看问题。'));
+      list.append(empty);
+    } else if (issueGroupMode() !== 'flat') {
+      const mode = issueGroupMode();
+      groupIssuesBy(filtered, mode).forEach((group) => {
+        const key = issueGroupKey(mode, group.name);
+        const section = node('section', 'issue-group');
+        const toggle = node('button', 'button text-button issue-group-toggle',
+          issueGroupLabel(group.name, group.items.length));
+        toggle.type = 'button';
+        toggle.dataset.focusKey = `issue-group:${key}`;
+        toggle.dataset.issueGroupKey = key;
+        toggle.setAttribute('aria-expanded', String(!isIssueGroupCollapsed(key)));
+        toggle.addEventListener('click', () => {
+          toggleIssueGroupCollapsed(key);
+          renderIssues();
+        });
+        section.append(toggle);
+        if (!isIssueGroupCollapsed(key)) group.items.forEach((issue) => section.append(issueCard(issue)));
+        list.append(section);
+      });
+    } else items.forEach((issue) => list.append(issueCard(issue)));
     list.scrollTop = scrollTop;
     if (focusKey && list.contains(focus) === false) {
       [...list.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
@@ -1909,10 +1991,11 @@
 
   function showBatchConfirm(decision) {
     if (!state.ready || !state.audit?.audit_id || isActive() || state.batchReviewing) return;
-    if (!state.selectedIssues.size) { announce('请先选择要复核的问题。'); return; }
+    const selectedVisibleIds = selectedVisibleIssueIds();
+    if (!selectedVisibleIds.length) { announce('请先选择要复核的问题。'); return; }
     state.batchDecision = decision;
     const label = decision === 'confirmed' ? '批量确认' : '批量标记误报';
-    $('batch-confirm-message').textContent = `${label}：将对已选的 ${state.selectedIssues.size} 条问题执行${DECISIONS[decision]}，只更新人工复核状态，不改变扫描结果。确认继续？`;
+    $('batch-confirm-message').textContent = `${label}：将对当前可见的已选 ${selectedVisibleIds.length} 条问题执行${DECISIONS[decision]}，只更新人工复核状态，不改变扫描结果。确认继续？`;
     $('batch-note').value = state.batchNote;
     $('batch-confirm-panel').hidden = false;
     $('batch-confirm-yes').focus();
@@ -1928,8 +2011,9 @@
   async function executeBatchReview() {
     const decision = state.batchDecision;
     const auditId = state.audit?.audit_id;
-    if (!decision || !auditId || !state.selectedIssues.size || state.batchReviewing) return;
-    const issueIds = [...state.selectedIssues];
+    const selectedVisibleIds = selectedVisibleIssueIds();
+    if (!decision || !auditId || !selectedVisibleIds.length || state.batchReviewing) return;
+    const issueIds = selectedVisibleIds;
     const reviewNote = state.batchNote;
     hideBatchConfirm();
     state.batchReviewing = true;
@@ -2487,6 +2571,10 @@
   $('clear-filters').addEventListener('click', clearIssueFilters);
   $('issue-bulk-copy').addEventListener('click', (event) => {
     copyVisibleIssueLocations(event.currentTarget);
+  });
+  $('issue-group-mode').addEventListener('change', (event) => {
+    state.issueGroupMode = issueGroupModeFromValue(event.target.value);
+    renderIssues();
   });
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);

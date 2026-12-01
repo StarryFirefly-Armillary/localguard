@@ -3596,3 +3596,186 @@ def test_ui_issue_bulk_copy_status_and_focus():
             'focused': True,
         },
     }
+
+
+def test_ui_issue_group_helpers_and_key_separation():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', children: [], dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, path, rule, severity) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        rule_id: rule, locations: path ? [{path, line: '7'}] : []
+      });
+      state.audit = {issues: [
+        issue('z', 'src/z.py', 'lg.rule.z', 'high'),
+        issue('a', 'src/a.py', 'lg.rule.a', 'low'),
+        issue('b', 'src/a.py', 'lg.rule.b', 'high')
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      const fileGroups = groupIssuesBy(visibleIssues(), 'file').map((group) => ({
+        name: group.name, ids: group.items.map((item) => item.id)
+      }));
+      const fileItems = issueDisplayItems().map((item) => item.id);
+      toggleIssueGroupCollapsed(issueGroupKey('file', 'src/a.py'));
+      const fileCollapsed = issueDisplayItems().map((item) => item.id);
+      state.visibleIssueIds = fileCollapsed;
+      state.selectedIssues = new Set(['issue-a', 'issue-z']);
+      const selectedVisible = selectedVisibleIssueIds();
+      state.issueGroupMode = 'rule';
+      const ruleItems = issueDisplayItems().map((item) => item.id);
+      toggleIssueGroupCollapsed(issueGroupKey('rule', 'lg.rule.a'));
+      const ruleCollapsed = issueDisplayItems().map((item) => item.id);
+      return {fileGroups, fileItems, fileCollapsed, selectedVisible, ruleItems, ruleCollapsed};
+    ''')
+    assert result == {
+        'fileGroups': [
+            {'name': 'src/a.py', 'ids': ['issue-a', 'issue-b']},
+            {'name': 'src/z.py', 'ids': ['issue-z']},
+        ],
+        'fileItems': ['issue-a', 'issue-b', 'issue-z'],
+        'fileCollapsed': ['issue-z'],
+        'selectedVisible': ['issue-z'],
+        'ruleItems': ['issue-a', 'issue-b', 'issue-z'],
+        'ruleCollapsed': ['issue-b', 'issue-z'],
+    }
+
+
+def test_ui_issue_group_render_collapse_and_filter():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, path, rule, severity) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        rule_id: rule, locations: [{path, line: '7'}]
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [
+          issue('z', 'src/z.py', 'lg.rule.z', 'high'),
+          issue('a', 'src/a.py', 'lg.rule.a', 'low'),
+          issue('b', 'src/a.py', 'lg.rule.b', 'high')
+        ]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      const snapshot = () => {
+        const list = document.getElementById('issues-list');
+        return {
+          count: document.getElementById('filtered-count').textContent,
+          groups: list.items.map((section) => ({
+            text: section.children[0]?.textContent,
+            key: section.children[0]?.dataset.issueGroupKey,
+            expanded: section.children[0]?.attrs['aria-expanded'],
+            cards: section.children.slice(1).filter((child) => String(child.className || '').includes('issue-card')).length
+          }))
+        };
+      };
+      renderIssues();
+      const initial = snapshot();
+      const list = document.getElementById('issues-list');
+      list.items[0].children[0].listeners.click();
+      const collapsed = snapshot();
+      state.severity = 'high';
+      renderIssues();
+      const filtered = snapshot();
+      state.issueGroupMode = 'rule';
+      renderIssues();
+      const ruleMode = snapshot();
+      return {initial, collapsed, filtered, ruleMode};
+    ''')
+    assert result['initial'] == {
+        'count': '3',
+        'groups': [
+            {'text': 'src/a.py · 2 条', 'key': 'file:src/a.py', 'expanded': 'true', 'cards': 2},
+            {'text': 'src/z.py · 1 条', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+        ],
+    }
+    assert result['collapsed'] == {
+        'count': '1',
+        'groups': [
+            {'text': 'src/a.py · 2 条', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+        ],
+    }
+    assert result['filtered'] == {
+        'count': '1',
+        'groups': [
+            {'text': 'src/a.py · 1 条', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+        ],
+    }
+    assert result['ruleMode'] == {
+        'count': '2',
+        'groups': [
+            {'text': 'lg.rule.b · 1 条', 'key': 'rule:lg.rule.b', 'expanded': 'true', 'cards': 1},
+            {'text': 'lg.rule.z · 1 条', 'key': 'rule:lg.rule.z', 'expanded': 'true', 'cards': 1},
+        ],
+    }
