@@ -1585,8 +1585,14 @@
     return Array.from(groups, ([name, groupItems]) => ({name, items: groupItems}))
       .sort((left, right) => left.name.localeCompare(right.name));
   }
-  function issueGroupLabel(name, count) {
-    return `${name} · ${count} 条`;
+  function issueGroupReviewProgress(items) {
+    const total = items.length;
+    const reviewed = items.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+    return { reviewed, total };
+  }
+  function issueGroupLabel(name, items) {
+    const progress = issueGroupReviewProgress(items);
+    return `${name} · ${progress.total} 条 · 已复核 ${progress.reviewed}/${progress.total}`;
   }
   function issueDisplayItems() {
     const items = visibleIssues();
@@ -1755,7 +1761,7 @@
         const key = issueGroupKey(mode, group.name);
         const section = node('section', 'issue-group');
         const toggle = node('button', 'button text-button issue-group-toggle',
-          issueGroupLabel(group.name, group.items.length));
+          issueGroupLabel(group.name, group.items));
         toggle.type = 'button';
         toggle.dataset.focusKey = `issue-group:${key}`;
         toggle.dataset.issueGroupKey = key;
