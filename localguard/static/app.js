@@ -1609,6 +1609,15 @@
     const reviewed = items.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
     return { reviewed, total };
   }
+  function issueGroupDecisionCounts(items) {
+    const counts = { confirmed: 0, falsePositive: 0 };
+    items.forEach((issue) => {
+      const review = reviewOf(issue);
+      if (review === 'confirmed') counts.confirmed += 1;
+      else if (review === 'false_positive') counts.falsePositive += 1;
+    });
+    return counts;
+  }
   function issueGroupSeverityStats(items) {
     const counts = new Map();
     items.forEach((issue) => {
@@ -1622,8 +1631,9 @@
   }
   function issueGroupLabel(name, items) {
     const progress = issueGroupReviewProgress(items);
+    const decisions = issueGroupDecisionCounts(items);
     const stats = issueGroupSeverityStats(items);
-    return `${name} · ${progress.total} 条${stats ? ` · ${stats}` : ''} · 已复核 ${progress.reviewed}/${progress.total}`;
+    return `${name} · ${progress.total} 条${stats ? ` · ${stats}` : ''} · 确认 ${decisions.confirmed} · 误报 ${decisions.falsePositive} · 已复核 ${progress.reviewed}/${progress.total}`;
   }
   function issueGroupCollapsedCount(groups, mode = issueGroupMode()) {
     return groups.filter((group) => isIssueGroupCollapsed(issueGroupKey(mode, group.name))).length;
@@ -1635,8 +1645,9 @@
     const collapsed = issueGroupCollapsedCount(groups, mode);
     const visible = issueDisplayItems();
     const reviewed = visible.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+    const decisions = issueGroupDecisionCounts(visible);
     const stats = issueGroupSeverityStats(visible);
-    return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed}${stats ? ` · ${stats}` : ''}`;
+    return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed} · 确认 ${decisions.confirmed} · 误报 ${decisions.falsePositive}${stats ? ` · ${stats}` : ''}`;
   }
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');

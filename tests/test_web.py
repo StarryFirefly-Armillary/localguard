@@ -3754,29 +3754,29 @@ def test_ui_issue_group_render_collapse_and_filter():
     assert result['initial'] == {
         'count': '3',
         'groups': [
-            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'true', 'cards': 2},
-            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 确认 0 · 误报 0 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'true', 'cards': 2},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['collapsed'] == {
         'count': '1',
         'groups': [
-            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
-            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 确认 0 · 误报 0 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['filtered'] == {
         'count': '1',
         'groups': [
-            {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
-            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['ruleMode'] == {
         'count': '2',
         'groups': [
-            {'text': 'lg.rule.b · 1 条 · 高危 1 · 已复核 0/1', 'key': 'rule:lg.rule.b', 'expanded': 'true', 'cards': 1},
-            {'text': 'lg.rule.z · 1 条 · 高危 1 · 已复核 0/1', 'key': 'rule:lg.rule.z', 'expanded': 'true', 'cards': 1},
+            {'text': 'lg.rule.b · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'rule:lg.rule.b', 'expanded': 'true', 'cards': 1},
+            {'text': 'lg.rule.z · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'key': 'rule:lg.rule.z', 'expanded': 'true', 'cards': 1},
         ],
     }
 
@@ -3948,15 +3948,15 @@ def test_ui_issue_collapse_all_render_keeps_group_titles():
         'collapsed': {
             'count': '0',
             'groups': [
-                {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
-                {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
+                {'text': 'src/a.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
+                {'text': 'src/z.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
             ],
         },
         'expanded': {
             'count': '2',
             'groups': [
-                {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
-                {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
+                {'text': 'src/a.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
+                {'text': 'src/z.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
             ],
         },
     }
@@ -4005,9 +4005,9 @@ def test_ui_issue_group_review_progress_helper():
       };
     ''')
     assert result == {
-        'allReviewed': 'src/a.py · 2 条 · 高危 2 · 已复核 2/2',
-        'noneReviewed': 'src/c.py · 1 条 · 高危 1 · 已复核 0/1',
-        'afterReview': 'src/c.py · 1 条 · 高危 1 · 已复核 1/1',
+        'allReviewed': 'src/a.py · 2 条 · 高危 2 · 确认 1 · 误报 1 · 已复核 2/2',
+        'noneReviewed': 'src/c.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1',
+        'afterReview': 'src/c.py · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1',
         'display': ['issue-c'],
         'progress': {'reviewed': 1, 'total': 1},
     }
@@ -4096,10 +4096,10 @@ def test_ui_issue_group_review_progress_render_updates():
       return {initial, reviewed, collapsed, filtered};
     ''')
     assert result == {
-        'initial': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 0/1'],
-        'reviewed': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
-        'collapsed': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
-        'filtered': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
+        'initial': ['src/a.py · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1'],
+        'reviewed': ['src/a.py · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1'],
+        'collapsed': ['src/a.py · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1'],
+        'filtered': ['src/a.py · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1'],
     }
 
 
@@ -4134,7 +4134,7 @@ def test_ui_issue_group_severity_stats_helper():
     ''')
     assert result == {
         'stats': '严重 2 · 高危 1 · 中危 1 · 低危 1 · 提示 1 · 未分级 1',
-        'label': 'src/a.py · 7 条 · 严重 2 · 高危 1 · 中危 1 · 低危 1 · 提示 1 · 未分级 1 · 已复核 0/7',
+        'label': 'src/a.py · 7 条 · 严重 2 · 高危 1 · 中危 1 · 低危 1 · 提示 1 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/7',
     }
 
 
@@ -4228,16 +4228,16 @@ def test_ui_issue_group_severity_stats_render_updates():
       return {initial, collapsed, filtered, byRule, reviewed};
     ''')
     assert result == {
-        'initial': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 已复核 0/4'],
-        'collapsed': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 已复核 0/4'],
-        'filtered': ['src/a.py · 1 条 · 高危 1 · 已复核 0/1'],
+        'initial': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/4'],
+        'collapsed': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/4'],
+        'filtered': ['src/a.py · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1'],
         'byRule': [
-            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 已复核 0/2',
-            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 已复核 0/2',
+            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/2',
+            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/2',
         ],
         'reviewed': [
-            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 已复核 1/2',
-            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 已复核 0/2',
+            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/2',
+            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/2',
         ],
     }
 
@@ -4383,7 +4383,7 @@ def test_ui_group_export_button_render_and_click():
     assert result == {
         'initial': [
             {
-                'text': 'src/a.py · 2 条 · 高危 2 · 已复核 0/2',
+                'text': 'src/a.py · 2 条 · 高危 2 · 确认 0 · 误报 0 · 已复核 0/2',
                 'exportText': '导出本组',
                 'disabled': False,
             }
@@ -4510,12 +4510,12 @@ def test_ui_issue_group_summary_helper():
     ''')
     assert result == {
         'flat': '',
-        'all': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
-        'collapsed': '分组 2 · 折叠 1 · 可见 1 · 已复核 0 · 高危 1',
-        'expanded': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
-        'modeIsolated': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
-        'filtered': '分组 1 · 可见 1 · 已复核 0 · 高危 1',
-        'reviewed': '分组 2 · 可见 3 · 已复核 2 · 严重 1 · 高危 1 · 低危 1',
+        'all': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'collapsed': '分组 2 · 折叠 1 · 可见 1 · 已复核 0 · 确认 0 · 误报 0 · 高危 1',
+        'expanded': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'modeIsolated': '分组 2 · 可见 3 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
+        'filtered': '分组 1 · 可见 1 · 已复核 0 · 确认 0 · 误报 0 · 高危 1',
+        'reviewed': '分组 2 · 可见 3 · 已复核 2 · 确认 2 · 误报 0 · 严重 1 · 高危 1 · 低危 1',
     }
 
 
@@ -4612,8 +4612,44 @@ def test_ui_issue_group_summary_render_updates():
     ''')
     assert result == {
         'flat': {'hidden': True, 'text': ''},
-        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 严重 1 · 低危 1'},
-        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0'},
-        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 严重 1 · 低危 1'},
-        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 严重 1 · 低危 1'},
+        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1'},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 折叠 1 · 可见 0 · 已复核 0 · 确认 0 · 误报 0'},
+        'expanded': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 确认 1 · 误报 0 · 严重 1 · 低危 1'},
+        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 确认 1 · 误报 1 · 严重 1 · 低危 1'},
+    }
+
+
+def test_ui_issue_group_decision_counts_helper():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      const issue = (id, review) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity: 'high', category: 'other',
+        review, locations: [{path: 'src/a.py', line: '7'}]
+      });
+      const items = [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unknown')
+      ];
+      state.reviews = new Map();
+      return {
+        counts: issueGroupDecisionCounts(items),
+        label: issueGroupLabel('src/a.py', items)
+      };
+    ''')
+    assert result == {
+        'counts': {'confirmed': 1, 'falsePositive': 1},
+        'label': 'src/a.py · 4 条 · 高危 4 · 确认 1 · 误报 1 · 已复核 2/4',
     }
