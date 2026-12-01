@@ -1590,9 +1590,21 @@
     const reviewed = items.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
     return { reviewed, total };
   }
+  function issueGroupSeverityStats(items) {
+    const counts = new Map();
+    items.forEach((issue) => {
+      const level = severity(issue);
+      counts.set(level, (counts.get(level) || 0) + 1);
+    });
+    return ['critical', 'high', 'medium', 'low', 'info', 'unknown']
+      .filter((level) => counts.has(level))
+      .map((level) => `${SEVERITIES[level]} ${counts.get(level)}`)
+      .join(' · ');
+  }
   function issueGroupLabel(name, items) {
     const progress = issueGroupReviewProgress(items);
-    return `${name} · ${progress.total} 条 · 已复核 ${progress.reviewed}/${progress.total}`;
+    const stats = issueGroupSeverityStats(items);
+    return `${name} · ${progress.total} 条${stats ? ` · ${stats}` : ''} · 已复核 ${progress.reviewed}/${progress.total}`;
   }
   function issueDisplayItems() {
     const items = visibleIssues();

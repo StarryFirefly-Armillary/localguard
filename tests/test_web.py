@@ -3754,29 +3754,29 @@ def test_ui_issue_group_render_collapse_and_filter():
     assert result['initial'] == {
         'count': '3',
         'groups': [
-            {'text': 'src/a.py · 2 条 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'true', 'cards': 2},
-            {'text': 'src/z.py · 1 条 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'true', 'cards': 2},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['collapsed'] == {
         'count': '1',
         'groups': [
-            {'text': 'src/a.py · 2 条 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
-            {'text': 'src/z.py · 1 条 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 2 条 · 高危 1 · 低危 1 · 已复核 0/2', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['filtered'] == {
         'count': '1',
         'groups': [
-            {'text': 'src/a.py · 1 条 · 已复核 0/1', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
-            {'text': 'src/z.py · 1 条 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
+            {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/a.py', 'expanded': 'false', 'cards': 0},
+            {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'key': 'file:src/z.py', 'expanded': 'true', 'cards': 1},
         ],
     }
     assert result['ruleMode'] == {
         'count': '2',
         'groups': [
-            {'text': 'lg.rule.b · 1 条 · 已复核 0/1', 'key': 'rule:lg.rule.b', 'expanded': 'true', 'cards': 1},
-            {'text': 'lg.rule.z · 1 条 · 已复核 0/1', 'key': 'rule:lg.rule.z', 'expanded': 'true', 'cards': 1},
+            {'text': 'lg.rule.b · 1 条 · 高危 1 · 已复核 0/1', 'key': 'rule:lg.rule.b', 'expanded': 'true', 'cards': 1},
+            {'text': 'lg.rule.z · 1 条 · 高危 1 · 已复核 0/1', 'key': 'rule:lg.rule.z', 'expanded': 'true', 'cards': 1},
         ],
     }
 
@@ -3948,15 +3948,15 @@ def test_ui_issue_collapse_all_render_keeps_group_titles():
         'collapsed': {
             'count': '0',
             'groups': [
-                {'text': 'src/a.py · 1 条 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
-                {'text': 'src/z.py · 1 条 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
+                {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
+                {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'false', 'cards': 0},
             ],
         },
         'expanded': {
             'count': '2',
             'groups': [
-                {'text': 'src/a.py · 1 条 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
-                {'text': 'src/z.py · 1 条 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
+                {'text': 'src/a.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
+                {'text': 'src/z.py · 1 条 · 高危 1 · 已复核 0/1', 'expanded': 'true', 'cards': 1},
             ],
         },
     }
@@ -4005,9 +4005,9 @@ def test_ui_issue_group_review_progress_helper():
       };
     ''')
     assert result == {
-        'allReviewed': 'src/a.py · 2 条 · 已复核 2/2',
-        'noneReviewed': 'src/c.py · 1 条 · 已复核 0/1',
-        'afterReview': 'src/c.py · 1 条 · 已复核 1/1',
+        'allReviewed': 'src/a.py · 2 条 · 高危 2 · 已复核 2/2',
+        'noneReviewed': 'src/c.py · 1 条 · 高危 1 · 已复核 0/1',
+        'afterReview': 'src/c.py · 1 条 · 高危 1 · 已复核 1/1',
         'display': ['issue-c'],
         'progress': {'reviewed': 1, 'total': 1},
     }
@@ -4096,8 +4096,147 @@ def test_ui_issue_group_review_progress_render_updates():
       return {initial, reviewed, collapsed, filtered};
     ''')
     assert result == {
-        'initial': ['src/a.py · 1 条 · 已复核 1/1', 'src/b.py · 1 条 · 已复核 0/1'],
-        'reviewed': ['src/a.py · 1 条 · 已复核 1/1', 'src/b.py · 1 条 · 已复核 1/1'],
-        'collapsed': ['src/a.py · 1 条 · 已复核 1/1', 'src/b.py · 1 条 · 已复核 1/1'],
-        'filtered': ['src/a.py · 1 条 · 已复核 1/1', 'src/b.py · 1 条 · 已复核 1/1'],
+        'initial': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 0/1'],
+        'reviewed': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
+        'collapsed': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
+        'filtered': ['src/a.py · 1 条 · 高危 1 · 已复核 1/1', 'src/b.py · 1 条 · 高危 1 · 已复核 1/1'],
+    }
+
+
+def test_ui_issue_group_severity_stats_helper():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      const issue = (id, severity) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        rule_id: 'lg.rule.a', review: 'unreviewed', locations: [{path: 'src/a.py', line: '7'}]
+      });
+      const items = [
+        issue('a', 'low'), issue('b', 'high'), issue('c', 'critical'),
+        issue('d', 'medium'), issue('e', 'info'), issue('f', 'unknown'), issue('g', 'critical')
+      ];
+      return {
+        stats: issueGroupSeverityStats(items),
+        label: issueGroupLabel('src/a.py', items)
+      };
+    ''')
+    assert result == {
+        'stats': '严重 2 · 高危 1 · 中危 1 · 低危 1 · 提示 1 · 未分级 1',
+        'label': 'src/a.py · 7 条 · 严重 2 · 高危 1 · 中危 1 · 低危 1 · 提示 1 · 未分级 1 · 已复核 0/7',
+    }
+
+
+def test_ui_issue_group_severity_stats_render_updates():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, severity, rule) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        rule_id: rule, review: 'unreviewed', locations: [{path: 'src/a.py', line: '7'}]
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [
+          issue('a', 'critical', 'lg.rule.a'), issue('b', 'high', 'lg.rule.a'),
+          issue('c', 'low', 'lg.rule.b'), issue('d', 'unknown', 'lg.rule.b')
+        ]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups.clear();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      const titles = () => document.getElementById('issues-list').items
+        .map((section) => section.children[0]?.textContent);
+      renderIssues();
+      const initial = titles();
+      state.issueCollapsedGroups.add('file:src/a.py');
+      renderIssues();
+      const collapsed = titles();
+      state.severity = 'high';
+      renderIssues();
+      const filtered = titles();
+      state.severity = 'all';
+      state.issueGroupMode = 'rule';
+      renderIssues();
+      const byRule = titles();
+      state.reviews.set('issue-a', 'confirmed');
+      renderIssues();
+      const reviewed = titles();
+      return {initial, collapsed, filtered, byRule, reviewed};
+    ''')
+    assert result == {
+        'initial': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 已复核 0/4'],
+        'collapsed': ['src/a.py · 4 条 · 严重 1 · 高危 1 · 低危 1 · 未分级 1 · 已复核 0/4'],
+        'filtered': ['src/a.py · 1 条 · 高危 1 · 已复核 0/1'],
+        'byRule': [
+            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 已复核 0/2',
+            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 已复核 0/2',
+        ],
+        'reviewed': [
+            'lg.rule.a · 2 条 · 严重 1 · 高危 1 · 已复核 1/2',
+            'lg.rule.b · 2 条 · 低危 1 · 未分级 1 · 已复核 0/2',
+        ],
     }
