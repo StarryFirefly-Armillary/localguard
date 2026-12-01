@@ -1625,6 +1625,21 @@
     const stats = issueGroupSeverityStats(items);
     return `${name} · ${progress.total} 条${stats ? ` · ${stats}` : ''} · 已复核 ${progress.reviewed}/${progress.total}`;
   }
+  function issueGroupSummaryText() {
+    if (issueGroupMode() === 'flat') return '';
+    const groups = groupIssuesBy(visibleIssues(), issueGroupMode());
+    const visible = issueDisplayItems();
+    const reviewed = visible.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+    const stats = issueGroupSeverityStats(visible);
+    return `分组 ${groups.length} · 可见 ${visible.length} · 已复核 ${reviewed}${stats ? ` · ${stats}` : ''}`;
+  }
+  function updateIssueGroupSummary() {
+    const summary = $('issue-group-summary');
+    if (!summary) return;
+    const textValue = issueGroupSummaryText();
+    summary.hidden = !textValue;
+    summary.textContent = textValue;
+  }
   function issueDisplayItems() {
     const items = visibleIssues();
     const mode = issueGroupMode();
@@ -1774,6 +1789,7 @@
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     updateIssueBulkCopyButton(items.length);
     updateIssueGroupBulkButtons();
+    updateIssueGroupSummary();
     $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {

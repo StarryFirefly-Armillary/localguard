@@ -274,6 +274,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .issue-card { border-radius: 8px; background: #fff; padding: 14px; box-shadow: 0 1px 2px #00000008; }
 .issue-card + .issue-card { margin-top: 8px; }
 .issue-copy-location { margin-left: auto; }
+.issue-group-summary { padding: 6px 0 10px; color: var(--muted); font-size: 0.9rem; }
 .issue-group { border-top: 1px solid var(--line); padding-top: 8px; }
 .issue-group + .issue-group { margin-top: 12px; }
 .issue-group-toggle { font-weight: 600; }

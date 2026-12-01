@@ -4459,3 +4459,152 @@ def test_ui_group_export_uses_post_and_group_filename():
         'focused': True,
         'exporting': False,
     }
+
+
+def test_ui_issue_group_summary_helper():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({value: 'all', hidden: true, textContent: '', dataset: {}, attrs: {},
+        classList: {toggle() {}, remove() {}, add() {}}});
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, severity, path, review) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        review, locations: [{path, line: '7'}]
+      });
+      state.audit = {issues: [
+        issue('a', 'critical', 'src/a.py', 'confirmed'),
+        issue('b', 'low', 'src/a.py', 'unreviewed'),
+        issue('c', 'high', 'src/c.py', 'unreviewed')
+      ]};
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups.clear();
+      const flat = issueGroupSummaryText();
+      state.issueGroupMode = 'file';
+      const all = issueGroupSummaryText();
+      state.issueCollapsedGroups.add('file:src/a.py');
+      const collapsed = issueGroupSummaryText();
+      state.issueCollapsedGroups.clear();
+      state.severity = 'high';
+      const filtered = issueGroupSummaryText();
+      state.severity = 'all';
+      state.reviews.set('issue-c', 'confirmed');
+      const reviewed = issueGroupSummaryText();
+      return {flat, all, collapsed, filtered, reviewed};
+    ''')
+    assert result == {
+        'flat': '',
+        'all': '分组 2 · 可见 3 · 已复核 1 · 严重 1 · 高危 1 · 低危 1',
+        'collapsed': '分组 2 · 可见 1 · 已复核 0 · 高危 1',
+        'filtered': '分组 1 · 可见 1 · 已复核 0 · 高危 1',
+        'reviewed': '分组 2 · 可见 3 · 已复核 2 · 严重 1 · 高危 1 · 低危 1',
+    }
+
+
+def test_ui_issue_group_summary_render_updates():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: true, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0,
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('issue-search').value = '';
+      const issue = (id, severity, path, review) => ({
+        id: `issue-${id}`, title: `Finding ${id}`, severity, category: 'other',
+        review, locations: [{path, line: '7'}]
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [
+          issue('a', 'critical', 'src/a.py', 'confirmed'),
+          issue('b', 'low', 'src/a.py', 'unreviewed')
+        ]
+      };
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups.clear();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      const summary = () => {
+        const el = document.getElementById('issue-group-summary');
+        return {hidden: el.hidden, text: el.textContent};
+      };
+      renderIssues();
+      const flat = summary();
+      state.issueGroupMode = 'file';
+      renderIssues();
+      const file = summary();
+      state.issueCollapsedGroups.add('file:src/a.py');
+      renderIssues();
+      const collapsed = summary();
+      state.issueCollapsedGroups.clear();
+      state.reviews.set('issue-b', 'false_positive');
+      renderIssues();
+      const reviewed = summary();
+      return {flat, file, collapsed, reviewed};
+    ''')
+    assert result == {
+        'flat': {'hidden': True, 'text': ''},
+        'file': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 1 · 严重 1 · 低危 1'},
+        'collapsed': {'hidden': False, 'text': '分组 1 · 可见 0 · 已复核 0'},
+        'reviewed': {'hidden': False, 'text': '分组 1 · 可见 2 · 已复核 2 · 严重 1 · 低危 1'},
+    }
