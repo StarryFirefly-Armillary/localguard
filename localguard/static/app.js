@@ -28,7 +28,7 @@
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareStatusChangedOnly: false,
-    exportingFilteredCompareCsv: false,
+    compareFocusIndex: -1, exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
     treeRoot: '', treeEntries: [], treeEpoch: 0, treeBusy: false, collapsedFolders: new Set(),
@@ -666,7 +666,7 @@
     }
   }
 
-  function renderComparison() {
+  function renderComparison({ focusFirst = false } = {}) {
     const result = state.comparison;
     const summary = $('compare-summary');
     const list = $('compare-list');
@@ -689,10 +689,21 @@
     $('compare-filter-count').textContent = compareFilterCount(
       all.length, severityItems.length, items.length);
     updateCompareFilterExport();
-    list.replaceChildren(...items.map((item) => node('li', 'mono', compareFindingLine(item))));
+    const focusWasInList = typeof list.contains === 'function'
+      && document.activeElement && list.contains(document.activeElement);
+    const nodes = items.map((item, index) => {
+      const itemNode = node('li', 'mono', compareFindingLine(item));
+      itemNode.dataset.compareIndex = String(index);
+      itemNode.tabIndex = index === 0 ? 0 : -1;
+      if (index === 0) itemNode.setAttribute('aria-current', 'true');
+      return itemNode;
+    });
+    list.replaceChildren(...nodes);
     if (!all.length) list.append(node('li', 'muted', '当前分组为空。'));
     else if (!items.length) list.append(node('li', 'muted', '没有匹配的对比结果。'));
     list.hidden = false;
+    state.compareFocusIndex = nodes.length ? 0 : -1;
+    if (nodes.length && (focusFirst || focusWasInList)) setCompareFocus(0);
   }
 
   async function runAuditComparison() {
@@ -710,7 +721,7 @@
       state.comparison = result;
       state.compareGroup = 'added';
       resetCompareFilters(false);
-      renderComparison();
+      renderComparison({ focusFirst: true });
       announce(`审计对比完成：${compareSummaryText(result)}。`);
     } catch (error) {
       alertIn('compare-alert', readable(error));
@@ -1100,6 +1111,50 @@
   function compareFilterCount(total, severityMatches, shown) {
     return `总数 ${total} / 严重度 ${severityMatches} / 可见 ${shown}`;
   }
+  function compareFocusIndexFor(key, current, total) {
+    if (total <= 0) return -1;
+    const from = current >= 0 && current < total ? current : 0;
+    if (key === 'Home') return 0;
+    if (key === 'End') return total - 1;
+    if (key === 'ArrowDown') return Math.min(total - 1, from + 1);
+    if (key === 'ArrowUp') return Math.max(0, from - 1);
+    return from;
+  }
+  function compareListNodes() {
+    const list = $('compare-list');
+    if (!list || typeof list.querySelectorAll !== 'function') return [];
+    return Array.from(list.querySelectorAll('[data-compare-index]'));
+  }
+  function setCompareFocus(index, focus = true) {
+    const nodes = compareListNodes();
+    if (!nodes.length) {
+      state.compareFocusIndex = -1;
+      return -1;
+    }
+    const next = index >= 0 && index < nodes.length ? index : 0;
+    state.compareFocusIndex = next;
+    nodes.forEach((item, itemIndex) => {
+      if (itemIndex === next) {
+        item.tabIndex = 0;
+        item.setAttribute('aria-current', 'true');
+        if (focus && typeof item.focus === 'function') item.focus();
+      } else {
+        item.tabIndex = -1;
+        item.removeAttribute('aria-current');
+      }
+    });
+    return next;
+  }
+  function handleCompareListKeydown(event) {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const nodes = compareListNodes();
+    if (!nodes.length) return;
+    event.preventDefault();
+    const fromNode = Number(event.target?.dataset?.compareIndex);
+    const current = Number.isInteger(fromNode) && fromNode >= 0
+      ? fromNode : state.compareFocusIndex;
+    setCompareFocus(compareFocusIndexFor(event.key, current, nodes.length));
+  }
   function syncCompareFilterControls() {
     const input = $('compare-filter');
     const severity = $('compare-severity-filter');
@@ -1108,12 +1163,12 @@
     if (severity) severity.value = state.compareSeverity;
     if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
   }
-  function resetCompareFilters(render = true) {
+  function resetCompareFilters(render = true, focusFirst = false) {
     state.compareFilter = '';
     state.compareSeverity = 'all';
     state.compareStatusChangedOnly = false;
     syncCompareFilterControls();
-    if (render) renderComparison();
+    if (render) renderComparison({ focusFirst });
   }
   function compareExportFilename(base, current) {
     const safe = (value) => text(value, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'audit';
@@ -2142,24 +2197,26 @@
     if (!button || !state.comparison) return;
     state.compareGroup = button.dataset.compareGroup;
     resetCompareFilters(false);
-    renderComparison();
+    renderComparison({ focusFirst: true });
   });
   $('compare-filter').addEventListener('input', (event) => {
     state.compareFilter = event.target.value;
     renderComparison();
   });
+  $('compare-filter').addEventListener('change', () => renderComparison({ focusFirst: true }));
+  $('compare-list').addEventListener('keydown', handleCompareListKeydown);
   $('compare-severity-filter').addEventListener('change', (event) => {
     state.compareSeverity = event.target.value;
-    renderComparison();
+    renderComparison({ focusFirst: true });
   });
   $('compare-status-change').addEventListener('change', (event) => {
     state.compareStatusChangedOnly = event.target.checked;
-    renderComparison();
+    renderComparison({ focusFirst: true });
   });
-  $('compare-filter-clear').addEventListener('click', () => resetCompareFilters());
+  $('compare-filter-clear').addEventListener('click', () => resetCompareFilters(true, true));
   $('compare-filter-export').addEventListener('click', exportFilteredComparisonCsv);
-  $('compare-base').addEventListener('change', () => resetCompareFilters());
-  $('compare-current').addEventListener('change', () => resetCompareFilters());
+  $('compare-base').addEventListener('change', () => resetCompareFilters(true, true));
+  $('compare-current').addEventListener('change', () => resetCompareFilters(true, true));
   $('select-all-issues').addEventListener('change', (event) => {
     if (!state.visibleIssueIds?.length) return;
     state.visibleIssueIds.forEach((id) => {

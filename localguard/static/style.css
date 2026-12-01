@@ -256,6 +256,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 .compare-filters label { display: inline-flex; align-items: center; gap: 5px; }
 .compare-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 5px; }
 .compare-list li { border-top: 1px solid var(--line); padding-top: 5px; font-size: 11px; overflow-wrap: anywhere; }
+.compare-list li[data-compare-index]:focus { outline: 2px solid var(--accent); outline-offset: 2px; background: var(--panel); }
+.compare-list li[aria-current="true"] { border-left: 2px solid var(--accent); padding-left: 6px; }
 .results-note { display: flex; align-items: center; gap: 8px; }
 .issues-list { padding: 12px; max-height: 845px; overflow: auto; scrollbar-gutter: stable; }
 .empty-state { display: flex; align-items: center; flex-direction: column; justify-content: center; text-align: center; min-height: 280px; padding: 30px 24px; }

@@ -1918,7 +1918,12 @@ def test_ui_compare_filter_render_and_reset():
           };
           return elements[id];
         },
-        createElement: (tag) => ({tag, className: '', textContent: ''})
+        createElement: (tag) => ({
+          tag, className: '', textContent: '', dataset: {},
+          setAttribute(name, value) { this.attrs = {...(this.attrs || {}), [name]: value}; },
+          removeAttribute(name) { if (this.attrs) delete this.attrs[name]; },
+          focus() {}
+        })
       };
       state.comparison = {
         added: {count: 0, issues: []},
@@ -2196,3 +2201,107 @@ def test_ui_filtered_compare_export_requires_matching_audits():
         'requests': 0,
         'alert': '审计选择已变化，请重新对比',
     }
+
+
+def test_ui_compare_focus_index_helper():
+    result = run_ui('''
+      return {
+        down: compareFocusIndexFor('ArrowDown', 0, 3),
+        up: compareFocusIndexFor('ArrowUp', 2, 3),
+        home: compareFocusIndexFor('Home', 2, 3),
+        end: compareFocusIndexFor('End', 0, 3),
+        downAtEnd: compareFocusIndexFor('ArrowDown', 2, 3),
+        upAtStart: compareFocusIndexFor('ArrowUp', 0, 3),
+        empty: compareFocusIndexFor('ArrowDown', -1, 0)
+      };
+    ''')
+    assert result == {
+        'down': 1, 'up': 1, 'home': 0, 'end': 2,
+        'downAtEnd': 2, 'upAtStart': 0, 'empty': -1,
+    }
+
+
+def test_ui_compare_list_keyboard_focus_and_filter_reset():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, className: '', textContent: '', value: '', checked: false,
+        hidden: false, items: [], attrs: {}, dataset: {}, tabIndex: -1,
+        querySelectorAll: () => [],
+        contains(node) { return this.items.includes(node); },
+        append(item) { this.items.push(item); },
+        replaceChildren(...items) { this.items = items; },
+        setAttribute(name, value) { this.attrs[name] = value; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = makeElement(id);
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 3, issues: [
+          {issue_id: 'a', severity: 'high'},
+          {issue_id: 'b', severity: 'low'},
+          {issue_id: 'c', severity: 'medium'}
+        ]},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareStatusChangedOnly = false;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      renderComparison();
+      const list = document.getElementById('compare-list');
+      list.querySelectorAll = () => list.items;
+      const snapshot = () => ({
+        index: state.compareFocusIndex,
+        active: list.items.indexOf(document.activeElement),
+        current: list.items.map((item) => item.attrs['aria-current'] || null),
+        tabIndexes: list.items.map((item) => item.tabIndex)
+      });
+      const initial = snapshot();
+      let prevented = 0;
+      const key = (name, target) => handleCompareListKeydown({
+        key: name, target, preventDefault() { prevented += 1; }
+      });
+      key('ArrowDown', list.items[0]);
+      const down = snapshot();
+      key('End', list.items[1]);
+      const end = snapshot();
+      key('Home', list.items[2]);
+      const home = snapshot();
+      key('ArrowUp', list.items[0]);
+      const up = snapshot();
+      renderComparison({focusFirst: true});
+      const reset = snapshot();
+      return {initial, down, end, home, up, reset, prevented};
+    ''')
+    assert result['initial'] == {
+        'index': 0, 'active': -1, 'current': ['true', None, None],
+        'tabIndexes': [0, -1, -1],
+    }
+    assert result['down'] == {
+        'index': 1, 'active': 1, 'current': [None, 'true', None],
+        'tabIndexes': [-1, 0, -1],
+    }
+    assert result['end']['index'] == 2
+    assert result['home']['index'] == 0
+    assert result['up']['index'] == 0
+    assert result['reset'] == {
+        'index': 0, 'active': 0, 'current': ['true', None, None],
+        'tabIndexes': [0, -1, -1],
+    }
+    assert result['prevented'] == 4
