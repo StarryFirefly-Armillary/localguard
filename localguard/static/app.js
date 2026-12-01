@@ -18,7 +18,7 @@
     submitting: false, chatBusy: false, imageBusy: false, exporting: false, exportingCsv: false,
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
-    severity: 'all', selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
+    severity: 'all', unreviewedOnly: false, selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
     reviewHistory: new Map(), reviewHistoryLoading: new Set(),
     reviewSummary: null, reviewSummarySeq: 0, reviewView: 'rule',
@@ -894,15 +894,24 @@
     stopPolling();
     const previousAuditId = state.audit?.audit_id;
     const nextAuditId = data?.audit_id || '';
-    if (previousAuditId && previousAuditId !== nextAuditId) clearIssueGroupState(previousAuditId);
+    if (previousAuditId && previousAuditId !== nextAuditId) {
+      clearIssueGroupState(previousAuditId);
+      clearIssueFilterState(previousAuditId);
+    }
     state.audit = { issues: [], warnings: [], completed_modules: [], status: 'queued', ...data };
     state.lastArguments = args;
     state.selectedIssue = '';
     state.expandedIssues.clear();
     state.issueCollapsedGroups.clear();
     const savedGroupState = loadIssueGroupState(nextAuditId);
-    state.issueGroupMode = savedGroupState ? savedGroupState.mode : 'flat';
+    const savedFilterState = loadIssueFilterState(nextAuditId);
+    state.issueGroupMode = savedGroupState ? savedGroupState.mode
+      : savedFilterState ? savedFilterState.mode : 'flat';
     if (savedGroupState) state.issueCollapsedGroups = new Set(savedGroupState.collapsed);
+    state.unreviewedOnly = false;
+    const unreviewedOnly = $('unreviewed-only');
+    if (unreviewedOnly) unreviewedOnly.checked = false;
+    restoreIssueFilterState(savedFilterState);
     state.reviews.clear();
     state.reviewNotes.clear();
     state.reviewMeta.clear();
@@ -1714,6 +1723,85 @@
     if (!auditId || typeof localStorage === 'undefined') return;
     try { localStorage.removeItem(issueGroupStateKey(auditId)); } catch { /* ignore */ }
   }
+  function issueFilterStateKey(auditId) {
+    return `localguard.issueFilterState.v1:${auditId}`;
+  }
+  function loadIssueFilterState(auditId) {
+    if (!auditId || typeof localStorage === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem(issueFilterStateKey(auditId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+      const value = (key) => typeof parsed[key] === 'string' ? parsed[key] : '';
+      return {
+        severity: ['all', 'critical', 'high', 'medium', 'low', 'info', 'unknown'].includes(parsed.severity)
+          ? parsed.severity : 'all',
+        review: value('review') || 'all',
+        triage: value('triage') || 'all',
+        rule_id: value('rule_id') || 'all',
+        scanner: value('scanner') || 'all',
+        search: value('search'),
+        mode: issueGroupModeFromValue(parsed.mode)
+      };
+    } catch {
+      return null;
+    }
+  }
+  function saveIssueFilterState() {
+    const auditId = state.audit?.audit_id;
+    if (!auditId || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(issueFilterStateKey(auditId), JSON.stringify({
+        ...issueFilters(), mode: issueGroupMode()
+      }));
+    } catch {
+      // localStorage may be disabled; filters continue in memory only.
+    }
+  }
+  function clearIssueFilterState(auditId) {
+    if (!auditId || typeof localStorage === 'undefined') return;
+    try { localStorage.removeItem(issueFilterStateKey(auditId)); } catch { /* ignore */ }
+  }
+  function setFilterSelectValue(id, value) {
+    const control = $(id);
+    if (!control) return;
+    const valid = [...(control.options || [])].some((option) => option.value === value);
+    control.value = valid ? value : 'all';
+  }
+  function applyPendingFilterState() {
+    const pending = state.pendingFilterState;
+    if (!pending) return;
+    state.severity = pending.severity;
+    setFilterSelectValue('review-filter', pending.review);
+    setFilterSelectValue('triage-filter', pending.triage);
+    setFilterSelectValue('rule-filter', pending.rule_id);
+    setFilterSelectValue('scanner-filter', pending.scanner);
+    const search = $('issue-search');
+    if (search) search.value = pending.search;
+    state.pendingFilterState = null;
+  }
+  function restoreIssueFilterState(saved) {
+    if (!saved) {
+      state.pendingFilterState = null;
+      state.severity = 'all';
+      setFilterSelectValue('review-filter', 'all');
+      setFilterSelectValue('triage-filter', 'all');
+      setFilterSelectValue('rule-filter', 'all');
+      setFilterSelectValue('scanner-filter', 'all');
+      const search = $('issue-search');
+      if (search) search.value = '';
+      return;
+    }
+    state.severity = saved.severity;
+    state.pendingFilterState = { ...saved };
+    setFilterSelectValue('review-filter', saved.review);
+    setFilterSelectValue('triage-filter', saved.triage);
+    setFilterSelectValue('rule-filter', saved.rule_id);
+    setFilterSelectValue('scanner-filter', saved.scanner);
+    const search = $('issue-search');
+    if (search) search.value = saved.search;
+  }
   function groupIssuesBy(items, mode) {
     const groups = new Map();
     items.forEach((issue) => {
@@ -1861,8 +1949,29 @@
       search: $('issue-search')?.value,
     };
   }
-  function visibleIssues() {
+  function reviewProgressIssues() {
     return filteredFindings(issues(), issueFilters());
+  }
+  function issueReviewProgressItems() {
+    const filtered = reviewProgressIssues();
+    const mode = issueGroupMode();
+    if (mode === 'flat') return filtered;
+    return filtered.filter((issue) => {
+      const name = mode === 'rule' ? issueGroupRule(issue) : issueGroupPath(issue);
+      return !isIssueGroupCollapsed(issueGroupKey(mode, name));
+    });
+  }
+  function issueReviewProgress() {
+    const all = issueReviewProgressItems();
+    const reviewed = all.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+    const total = all.length;
+    return { reviewed, total, percent: total ? Math.round(reviewed * 100 / total) : 0 };
+  }
+  function visibleIssues() {
+    const filtered = reviewProgressIssues();
+    return state.unreviewedOnly
+      ? filtered.filter((issue) => reviewOf(issue) === 'unreviewed')
+      : filtered;
   }
   function visibleIssueLocations() {
     return issueDisplayItems().map(issueCopyLocationText).filter(Boolean);
@@ -1908,6 +2017,7 @@
     const options = findingsFilterOptions(all);
     fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
     fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
+    applyPendingFilterState();
   }
 
   function renderIssues() {
@@ -1930,11 +2040,23 @@
     }
     $('issue-count').textContent = String(all.length);
     $('filtered-count').textContent = String(items.length);
+    const reviewProgress = issueReviewProgress();
+    $('issue-review-progress-label').textContent = `已复核 ${reviewProgress.reviewed} / 总数 ${reviewProgress.total}`;
+    const progressBar = $('issue-review-progress');
+    if (progressBar) {
+      progressBar.value = reviewProgress.percent;
+      progressBar.setAttribute('aria-valuenow', String(reviewProgress.percent));
+      progressBar.setAttribute('aria-valuetext', `${reviewProgress.percent}%`);
+    }
+    $('issue-review-progress-percent').textContent = `${reviewProgress.percent}%`;
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     updateIssueBulkCopyButton(items.length);
     updateIssueGroupBulkButtons();
+    const unreviewedOnly = $('unreviewed-only');
+    if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
     updateIssueGroupSummary();
     saveIssueGroupState();
+    saveIssueFilterState();
     $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -2814,6 +2936,9 @@
   });
   function clearIssueFilters() {
     state.severity = 'all';
+    state.unreviewedOnly = false;
+    const unreviewedOnly = $('unreviewed-only');
+    if (unreviewedOnly) unreviewedOnly.checked = false;
     $('severity-filters').querySelectorAll('button[data-severity]').forEach((item) => {
       item.setAttribute('aria-pressed', String(item.dataset.severity === 'all'));
     });
@@ -2830,6 +2955,10 @@
 
   $('issue-search').addEventListener('input', renderIssues);
   $('review-filter').addEventListener('change', renderIssues);
+  $('unreviewed-only').addEventListener('change', (event) => {
+    state.unreviewedOnly = event.target.checked;
+    renderIssues();
+  });
   $('triage-filter').addEventListener('change', renderIssues);
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);

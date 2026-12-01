@@ -5116,3 +5116,546 @@ def test_ui_group_state_saved_on_render():
       return JSON.parse(localStorage.getItem(issueGroupStateKey('audit-1')));
     ''')
     assert result == {'mode': 'rule', 'collapsed': ['rule:lg.rule.a']}
+
+
+def test_ui_filter_state_helper_save_load_restore_and_clear():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const optionValues = (...values) => values.map((value) => ({value}));
+      const elements = {
+        'issue-search': {value: '', tagName: 'INPUT'},
+        'review-filter': {value: 'all', tagName: 'SELECT', options: optionValues('all', 'unreviewed', 'confirmed')},
+        'triage-filter': {value: 'all', tagName: 'SELECT', options: optionValues('all', 'likely_true')},
+        'rule-filter': {value: 'all', tagName: 'SELECT', options: optionValues('all', 'lg.rule.a')},
+        'scanner-filter': {value: 'all', tagName: 'SELECT', options: optionValues('all', 'semgrep')}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = {id, value: 'all', tagName: 'SELECT', options: [],
+              classList: {toggle() {}, remove() {}, add() {}}, replaceChildren() {}};
+          }
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      stopPolling = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      state.audit = {audit_id: 'old-audit', status: 'completed', issues: []};
+      state.severity = 'high';
+      state.issueGroupMode = 'file';
+      elements['issue-search'].value = 'token';
+      elements['review-filter'].value = 'unreviewed';
+      elements['triage-filter'].value = 'all';
+      elements['rule-filter'].value = 'lg.rule.a';
+      elements['scanner-filter'].value = 'semgrep';
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('old-audit')));
+      localStorage.setItem(issueFilterStateKey('new-audit'), JSON.stringify({
+        severity: 'bogus', review: '__bad__', triage: 'all', rule_id: 'all',
+        scanner: 'all', search: 42, mode: 'bad'
+      }));
+      localStorage.setItem(issueGroupStateKey('new-audit'), JSON.stringify({mode: 'file', collapsed: []}));
+      adoptAudit({audit_id: 'new-audit', status: 'completed', issues: []});
+      return {
+        saved,
+        oldAfter: localStorage.getItem(issueFilterStateKey('old-audit')),
+        restored: {
+          severity: state.severity,
+          review: elements['review-filter'].value,
+          triage: elements['triage-filter'].value,
+          rule_id: elements['rule-filter'].value,
+          scanner: elements['scanner-filter'].value,
+          search: elements['issue-search'].value,
+          mode: state.issueGroupMode
+        }
+      };
+    ''')
+    assert result == {
+        'saved': {
+            'severity': 'high', 'review': 'unreviewed', 'triage': 'all',
+            'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'token', 'mode': 'file'
+        },
+        'oldAfter': None,
+        'restored': {
+            'severity': 'all', 'review': 'all', 'triage': 'all',
+            'rule_id': 'all', 'scanner': 'all', 'search': '', 'mode': 'file'
+        },
+    }
+
+
+def test_ui_filter_state_saved_on_render():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({
+        id, title: `Finding ${id}`, severity: 'low', category: 'other',
+        rule_id: 'lg.rule.a', scanner: 'semgrep', review: 'unreviewed',
+        locations: [{path: 'src/a.py', line: '11'}]
+      });
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('issue-a')]
+      };
+      state.severity = 'low';
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      document.getElementById('issue-search').value = 'needle';
+      document.getElementById('review-filter').value = 'unreviewed';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'lg.rule.a';
+      document.getElementById('scanner-filter').value = 'semgrep';
+      renderIssues();
+      return JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+    ''')
+    assert result == {
+        'severity': 'low', 'review': 'unreviewed', 'triage': 'all',
+        'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'needle', 'mode': 'rule'
+    }
+
+
+def test_ui_unreviewed_only_queue_filter_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severity, review, rule) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity, category: 'other', rule_id: rule,
+        scanner: 'semgrep', review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'high', 'unreviewed', 'lg.rule.a'),
+        issue('b', 'low', 'unreviewed', 'lg.rule.b'),
+        issue('c', 'high', 'confirmed', 'lg.rule.c')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      const ids = () => visibleIssues().map((item) => item.id);
+      const all = ids();
+      state.unreviewedOnly = true;
+      const queue = ids();
+      state.severity = 'high';
+      const highQueue = ids();
+      elements['review-filter'].value = 'confirmed';
+      const conflictingReview = ids();
+      elements['review-filter'].value = 'all';
+      state.severity = 'all';
+      elements['issue-search'].value = 'b';
+      const searchedQueue = ids();
+      elements['issue-search'].value = '';
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      const restoredAll = ids();
+      return {all, queue, highQueue, conflictingReview, searchedQueue, restoredAll};
+    ''')
+    assert result == {
+        'all': ['a' * 32, 'b' * 32, 'c' * 32],
+        'queue': ['a' * 32, 'b' * 32],
+        'highQueue': ['a' * 32],
+        'conflictingReview': [],
+        'searchedQueue': ['b' * 32],
+        'restoredAll': ['a' * 32, 'b' * 32, 'c' * 32],
+    }
+
+
+def test_ui_unreviewed_only_queue_render_and_reset_on_adopt():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      stopPolling = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      const issue = (id, severity, review) => ({
+        id, title: `Finding ${id}`, severity, category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      const setCommonState = () => {
+        state.severity = 'all';
+        state.issueGroupMode = 'file';
+        state.issueCollapsedGroups = new Set();
+        state.ready = true;
+        state.batchReviewing = false;
+        state.selectedIssues = new Set();
+        state.expandedIssues = new Set();
+        state.reviews = new Map();
+        state.reviewNotes = new Map();
+        state.reviewMeta = new Map();
+        state.reviewHistory = new Map();
+        state.reviewHistoryLoading = new Set();
+        state.noteDrafts = new Map();
+        state.reviewPending = new Set();
+        state.reviewErrors = new Map();
+        state.changedFiles = new Set();
+        state.exportingFilteredCsv = false;
+        state.includeCollapsedGroupsInCsv = false;
+        document.getElementById('issue-search').value = '';
+        document.getElementById('review-filter').value = 'all';
+        document.getElementById('triage-filter').value = 'all';
+        document.getElementById('rule-filter').value = 'all';
+        document.getElementById('scanner-filter').value = 'all';
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a' * 32, 'high', 'unreviewed'), issue('b' * 32, 'low', 'confirmed')
+      ]};
+      setCommonState();
+      state.unreviewedOnly = true;
+      renderIssues();
+      const queued = {
+        count: document.getElementById('filtered-count').textContent,
+        summary: document.getElementById('issue-group-summary').textContent,
+        checkbox: document.getElementById('unreviewed-only').checked
+      };
+      adoptAudit({audit_id: 'audit-2', status: 'completed', issues: [
+        issue('c' * 32, 'high', 'unreviewed')
+      ]});
+      setCommonState();
+      renderIssues();
+      const reset = {
+        count: document.getElementById('filtered-count').textContent,
+        checkbox: document.getElementById('unreviewed-only').checked
+      };
+      return {queued, reset};
+    ''')
+    assert result == {
+        'queued': {
+            'count': '1',
+            'summary': '分组 1 · 可见 1 · 已复核 0 · 未复核 1 · 确认 0 · 误报 0 · 高危 1',
+            'checkbox': True,
+        },
+        'reset': {'count': '1', 'checkbox': False},
+    }
+
+
+def test_ui_review_progress_helper_ignores_queue_toggle():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severity, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity, category: 'other',
+        rule_id: `lg.rule.${id}`, scanner: 'semgrep', review,
+        locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'high', 'confirmed'), issue('b', 'low', 'unreviewed'),
+        issue('c', 'high', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      const all = issueReviewProgress();
+      state.unreviewedOnly = true;
+      const queue = issueReviewProgress();
+      state.severity = 'high';
+      const high = issueReviewProgress();
+      state.severity = 'all';
+      elements['review-filter'].value = 'confirmed';
+      const confirmed = issueReviewProgress();
+      elements['review-filter'].value = 'all';
+      state.reviews.set('c'.repeat(32), 'confirmed');
+      const afterReview = issueReviewProgress();
+      return {all, queue, high, confirmed, afterReview};
+    ''')
+    assert result == {
+        'all': {'reviewed': 1, 'total': 3, 'percent': 33},
+        'queue': {'reviewed': 1, 'total': 3, 'percent': 33},
+        'high': {'reviewed': 1, 'total': 2, 'percent': 50},
+        'confirmed': {'reviewed': 1, 'total': 1, 'percent': 100},
+        'afterReview': {'reviewed': 2, 'total': 3, 'percent': 67},
+    }
+
+
+def test_ui_review_progress_render_refreshes_after_batch_review():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        rule_id: `lg.rule.${id}`, scanner: 'semgrep', review,
+        locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'confirmed'), issue('b', 'unreviewed')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = true;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      const progressElement = document.getElementById('issue-review-progress');
+      progressElement.attrs.role = 'progressbar';
+      progressElement.attrs['aria-label'] = '复核完成进度';
+      const snapshot = () => ({
+        label: document.getElementById('issue-review-progress-label').textContent,
+        value: document.getElementById('issue-review-progress').value,
+        role: document.getElementById('issue-review-progress').getAttribute('role'),
+        ariaLabel: document.getElementById('issue-review-progress').getAttribute('aria-label'),
+        ariaNow: document.getElementById('issue-review-progress').getAttribute('aria-valuenow'),
+        ariaText: document.getElementById('issue-review-progress').getAttribute('aria-valuetext'),
+        percent: document.getElementById('issue-review-progress-percent').textContent,
+        visibleCount: document.getElementById('filtered-count').textContent
+      });
+      renderIssues();
+      const initial = snapshot();
+      state.reviews.set('b'.repeat(32), 'confirmed');
+      renderIssues();
+      const afterBatchReview = snapshot();
+      return {initial, afterBatchReview};
+    ''')
+    assert result == {
+        'initial': {
+            'label': '已复核 1 / 总数 2', 'value': 50, 'role': 'progressbar',
+            'ariaLabel': '复核完成进度', 'ariaNow': '50', 'ariaText': '50%',
+            'percent': '50%', 'visibleCount': '1',
+        },
+        'afterBatchReview': {
+            'label': '已复核 2 / 总数 2', 'value': 100, 'role': 'progressbar',
+            'ariaLabel': '复核完成进度', 'ariaNow': '100', 'ariaText': '100%',
+            'percent': '100%', 'visibleCount': '0',
+        },
+    }
+
+
+def test_ui_review_progress_excludes_collapsed_groups():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, review, path, rule) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        rule_id: rule, scanner: 'semgrep', review,
+        locations: [{path, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed', 'src/a.py', 'lg.rule.a'),
+        issue('b', 'unreviewed', 'src/b.py', 'lg.rule.b'),
+        issue('c', 'unreviewed', 'src/c.py', 'lg.rule.c')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      const fileCollapsed = issueReviewProgress();
+      state.unreviewedOnly = true;
+      const queueWithFileCollapse = issueReviewProgress();
+      state.unreviewedOnly = false;
+      state.issueCollapsedGroups.clear();
+      const fileExpanded = issueReviewProgress();
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups = new Set(['rule:lg.rule.b']);
+      const ruleCollapsed = issueReviewProgress();
+      return {fileCollapsed, queueWithFileCollapse, fileExpanded, ruleCollapsed};
+    ''')
+    assert result == {
+        'fileCollapsed': {'reviewed': 0, 'total': 2, 'percent': 0},
+        'queueWithFileCollapse': {'reviewed': 0, 'total': 2, 'percent': 0},
+        'fileExpanded': {'reviewed': 1, 'total': 3, 'percent': 33},
+        'ruleCollapsed': {'reviewed': 1, 'total': 2, 'percent': 50},
+    }
