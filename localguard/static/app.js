@@ -29,7 +29,8 @@
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
-    compareScanner: 'all', compareStatusChangedOnly: false, compareFocusIndex: -1,
+    compareScanner: 'all', compareRule: 'all', compareStatusChangedOnly: false,
+    compareGroupByPath: false, compareFocusIndex: -1,
     exportingFilteredCompareCsv: false,
     exportingCompareCsv: false,
     environmentWarnings: [],
@@ -687,6 +688,7 @@
     }
     filters.hidden = false;
     $('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';
+    syncCompareRuleOptions(result);
     syncCompareFilterControls();
     const all = compareItems(result, state.compareGroup);
     const severityItems = filteredCompareItems(result, state.compareGroup,
@@ -695,14 +697,20 @@
       '', false, 'all', state.compareReviewStatus);
     const scannerItems = filteredCompareItems(result, state.compareGroup,
       '', false, 'all', 'all', state.compareScanner);
-    const items = visibleCompareItems();
+    const ruleItems = filteredCompareItems(result, state.compareGroup,
+      '', false, 'all', 'all', 'all', state.compareRule);
+    const items = displayCompareItems();
     $('compare-filter-count').textContent = compareFilterCount(
       all.length, severityItems.length, reviewStatusItems.length,
-      scannerItems.length, items.length);
+      scannerItems.length, ruleItems.length, items.length);
     updateCompareFilterExport();
     const focusWasInList = typeof list.contains === 'function'
       && document.activeElement && list.contains(document.activeElement);
-    const nodes = items.map((item, index) => {
+    const nodes = [];
+    let itemIndex = 0;
+    const appendItemNode = (item) => {
+      const index = itemIndex;
+      itemIndex += 1;
       const itemNode = node('li', 'mono');
       itemNode.append(node('span', '', compareFindingLine(item)));
       const copyButton = node('button', 'text-button compare-copy-location', '复制定位');
@@ -714,14 +722,24 @@
       itemNode.dataset.compareIndex = String(index);
       itemNode.tabIndex = index === 0 ? 0 : -1;
       if (index === 0) itemNode.setAttribute('aria-current', 'true');
-      return itemNode;
-    });
+      nodes.push(itemNode);
+    };
+    if (state.compareGroupByPath && items.length) {
+      groupCompareItemsByPath(items).forEach((group) => {
+        const heading = node('li', 'compare-path-group',
+          comparePathGroupLabel(group.path, group.items.length));
+        nodes.push(heading);
+        group.items.forEach(appendItemNode);
+      });
+    } else {
+      items.forEach(appendItemNode);
+    }
     list.replaceChildren(...nodes);
     if (!all.length) list.append(node('li', 'muted', '当前分组为空。'));
     else if (!items.length) list.append(node('li', 'muted', '没有匹配的对比结果。'));
     list.hidden = false;
-    state.compareFocusIndex = nodes.length ? 0 : -1;
-    if (nodes.length && (focusFirst || focusWasInList)) setCompareFocus(0);
+    state.compareFocusIndex = items.length ? 0 : -1;
+    if (items.length && (focusFirst || focusWasInList)) setCompareFocus(0);
   }
 
   async function runAuditComparison() {
@@ -783,7 +801,7 @@
 
   async function exportFilteredComparisonCsv() {
     if (!state.ready || state.exportingFilteredCompareCsv || state.exportingCompareCsv || state.comparing) return;
-    const items = visibleCompareItems();
+    const items = displayCompareItems();
     if (!items.length) return;
     const base = text($('compare-base')?.value);
     const current = text($('compare-current')?.value);
@@ -1109,13 +1127,23 @@
     return !scanner || scanner === 'all'
       || text(item?.scanner).toLowerCase() === scanner;
   }
+  function compareRuleOptions(result, group) {
+    const rules = compareItems(result, group)
+      .map((item) => text(item?.rule_id).trim())
+      .filter(Boolean);
+    return Array.from(new Set(rules)).sort((left, right) => left.localeCompare(right));
+  }
+  function compareRuleMatches(item, rule) {
+    return !rule || rule === 'all' || text(item?.rule_id) === rule;
+  }
   function filteredCompareItems(result, group, query = '', changedOnly = false,
-    severity = 'all', reviewStatus = 'all', scanner = 'all') {
+    severity = 'all', reviewStatus = 'all', scanner = 'all', rule = 'all') {
     const needle = text(query).trim().toLowerCase();
     return compareItems(result, group).filter((item) => {
       if (!compareSeverityMatches(item, severity)) return false;
       if (!compareReviewStatusMatches(item, reviewStatus)) return false;
       if (!compareScannerMatches(item, scanner)) return false;
+      if (!compareRuleMatches(item, rule)) return false;
       if (group === 'unchanged' && changedOnly && !compareReviewChanged(item)) return false;
       if (!needle) return true;
       return ['issue_id', 'rule_id', 'scanner', 'path']
@@ -1125,7 +1153,27 @@
   function visibleCompareItems() {
     return filteredCompareItems(state.comparison, state.compareGroup,
       state.compareFilter, state.compareStatusChangedOnly,
-      state.compareSeverity, state.compareReviewStatus, state.compareScanner);
+      state.compareSeverity, state.compareReviewStatus,
+      state.compareScanner, state.compareRule);
+  }
+  function groupCompareItemsByPath(items) {
+    const groups = new Map();
+    items.forEach((item) => {
+      const path = text(item?.path).trim() || '无定位';
+      if (!groups.has(path)) groups.set(path, []);
+      groups.get(path).push(item);
+    });
+    return Array.from(groups, ([path, groupItems]) => ({path, items: groupItems}))
+      .sort((left, right) => left.path.localeCompare(right.path));
+  }
+  function comparePathGroupLabel(path, count) {
+    return `${path} · ${count} 条`;
+  }
+  function displayCompareItems() {
+    const items = visibleCompareItems();
+    return state.compareGroupByPath
+      ? groupCompareItemsByPath(items).reduce((all, group) => all.concat(group.items), [])
+      : items;
   }
   function compareSelectionMatches() {
     const base = text($('compare-base')?.value);
@@ -1141,8 +1189,9 @@
       || state.exportingCompareCsv || state.exportingFilteredCompareCsv
       || !compareSelectionMatches() || visibleCompareItems().length === 0;
   }
-  function compareFilterCount(total, severityMatches, reviewStatusMatches, scannerMatches, shown) {
-    return `总数 ${total} / 严重度 ${severityMatches} / 复核状态 ${reviewStatusMatches} / 扫描器 ${scannerMatches} / 可见 ${shown}`;
+  function compareFilterCount(total, severityMatches, reviewStatusMatches,
+    scannerMatches, ruleMatches, shown) {
+    return `总数 ${total} / 严重度 ${severityMatches} / 复核状态 ${reviewStatusMatches} / 扫描器 ${scannerMatches} / 规则 ${ruleMatches} / 可见 ${shown}`;
   }
   function compareLocationText(item) {
     const path = text(item?.path).trim();
@@ -1226,16 +1275,36 @@
       ? fromNode : state.compareFocusIndex;
     setCompareFocus(compareFocusIndexFor(event.key, current, nodes.length));
   }
+  function syncCompareRuleOptions(result) {
+    const select = $('compare-rule-filter');
+    if (!select) return;
+    const rules = compareRuleOptions(result, state.compareGroup);
+    if (state.compareRule !== 'all' && !rules.includes(state.compareRule)) {
+      state.compareRule = 'all';
+    }
+    const allOption = node('option', '', '全部规则');
+    allOption.value = 'all';
+    const ruleOptions = rules.map((rule) => {
+      const option = node('option', '', rule);
+      option.value = rule;
+      return option;
+    });
+    select.replaceChildren(allOption, ...ruleOptions);
+  }
   function syncCompareFilterControls() {
     const input = $('compare-filter');
     const severity = $('compare-severity-filter');
     const reviewStatus = $('compare-review-status-filter');
     const scanner = $('compare-scanner-filter');
+    const rule = $('compare-rule-filter');
+    const groupByPath = $('compare-group-by-path');
     const checkbox = $('compare-status-change');
     if (input) input.value = state.compareFilter;
     if (severity) severity.value = state.compareSeverity;
     if (reviewStatus) reviewStatus.value = state.compareReviewStatus;
     if (scanner) scanner.value = state.compareScanner;
+    if (rule) rule.value = state.compareRule;
+    if (groupByPath) groupByPath.checked = state.compareGroupByPath;
     if (checkbox) checkbox.checked = state.compareStatusChangedOnly;
   }
   function resetCompareFilters(render = true, focusFirst = false) {
@@ -1243,6 +1312,7 @@
     state.compareSeverity = 'all';
     state.compareReviewStatus = 'all';
     state.compareScanner = 'all';
+    state.compareRule = 'all';
     state.compareStatusChangedOnly = false;
     syncCompareFilterControls();
     if (render) renderComparison({ focusFirst });
@@ -2292,6 +2362,14 @@
   });
   $('compare-scanner-filter').addEventListener('change', (event) => {
     state.compareScanner = event.target.value;
+    renderComparison({ focusFirst: true });
+  });
+  $('compare-rule-filter').addEventListener('change', (event) => {
+    state.compareRule = event.target.value;
+    renderComparison({ focusFirst: true });
+  });
+  $('compare-group-by-path').addEventListener('change', (event) => {
+    state.compareGroupByPath = event.target.checked;
     renderComparison({ focusFirst: true });
   });
   $('compare-status-change').addEventListener('change', (event) => {

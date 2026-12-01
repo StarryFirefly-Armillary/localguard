@@ -1899,14 +1899,18 @@ def test_ui_compare_filter_helpers():
           .map((item) => item.issue_id),
         byScannerFilter: filteredCompareItems(data, 'unchanged', '', false, 'all', 'all', 'gitleaks')
           .map((item) => item.issue_id),
-        count: compareFilterCount(3, 2, 1, 1, 1)
+        byRuleFilter: filteredCompareItems(data, 'unchanged', '', false, 'all', 'all', 'all', 'lg.b')
+          .map((item) => item.issue_id),
+        ruleOptions: compareRuleOptions(data, 'unchanged'),
+        count: compareFilterCount(3, 2, 1, 1, 1, 1)
       };
     ''')
     assert result == {
         'byId': 1, 'byRule': 1, 'byScanner': 1, 'byPath': 1,
         'changed': ['b'], 'all': ['b', 'c'], 'bySeverity': ['b'], 'combined': ['b'],
-        'byReviewStatus': ['c'], 'byScannerFilter': ['b'],
-        'count': '总数 3 / 严重度 2 / 复核状态 1 / 扫描器 1 / 可见 1',
+        'byReviewStatus': ['c'], 'byScannerFilter': ['b'], 'byRuleFilter': ['b'],
+        'ruleOptions': ['lg.b', 'lg.c'],
+        'count': '总数 3 / 严重度 2 / 复核状态 1 / 扫描器 1 / 规则 1 / 可见 1',
     }
 
 
@@ -1945,6 +1949,7 @@ def test_ui_compare_filter_render_and_reset():
       state.compareSeverity = 'high';
       state.compareReviewStatus = 'confirmed';
       state.compareScanner = 'semgrep';
+      state.compareRule = 'lg.b';
       state.compareStatusChangedOnly = true;
       renderComparison();
       const unchanged = {
@@ -1959,6 +1964,7 @@ def test_ui_compare_filter_render_and_reset():
       state.compareSeverity = 'low';
       state.compareReviewStatus = 'false_positive';
       state.compareScanner = 'grype';
+      state.compareRule = 'lg.z';
       state.compareStatusChangedOnly = true;
       resetCompareFilters(false);
       return {
@@ -1969,25 +1975,28 @@ def test_ui_compare_filter_render_and_reset():
           severity: state.compareSeverity,
           reviewStatus: state.compareReviewStatus,
           scanner: state.compareScanner,
+          rule: state.compareRule,
           changedOnly: state.compareStatusChangedOnly,
           input: document.getElementById('compare-filter').value,
           severitySelect: document.getElementById('compare-severity-filter').value,
           reviewStatusSelect: document.getElementById('compare-review-status-filter').value,
           scannerSelect: document.getElementById('compare-scanner-filter').value,
+          ruleSelect: document.getElementById('compare-rule-filter').value,
           checkbox: document.getElementById('compare-status-change').checked
         }
       };
     ''')
     assert result['unchanged'] == {
-        'count': '总数 1 / 严重度 1 / 复核状态 1 / 扫描器 1 / 可见 0',
+        'count': '总数 1 / 严重度 1 / 复核状态 1 / 扫描器 1 / 规则 1 / 可见 0',
         'lines': ['没有匹配的对比结果。'],
         'statusLabelHidden': False,
     }
     assert result['addedStatusLabelHidden'] is True
     assert result['reset'] == {
         'filter': '', 'severity': 'all', 'reviewStatus': 'all', 'scanner': 'all',
-        'changedOnly': False, 'input': '', 'severitySelect': 'all',
-        'reviewStatusSelect': 'all', 'scannerSelect': 'all', 'checkbox': False,
+        'rule': 'all', 'changedOnly': False, 'input': '', 'severitySelect': 'all',
+        'reviewStatusSelect': 'all', 'scannerSelect': 'all', 'ruleSelect': 'all',
+        'checkbox': False,
     }
 
 
@@ -2519,7 +2528,7 @@ def test_ui_compare_review_change_count_render_and_filters():
       return {filtered, visibleCount, switched, rerun};
     ''')
     assert result['filtered'] == '复核变化 2'
-    assert result['visibleCount'] == '总数 3 / 严重度 0 / 复核状态 3 / 扫描器 3 / 可见 0'
+    assert result['visibleCount'] == '总数 3 / 严重度 0 / 复核状态 3 / 扫描器 3 / 规则 3 / 可见 0'
     assert result['switched'] == '复核变化 2'
     assert result['rerun'] == '复核变化 0'
 
@@ -2606,7 +2615,7 @@ def test_ui_compare_review_status_filter_and_empty_state():
       };
     ''')
     assert result['all'] == {
-        'count': '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 3 / 可见 3',
+        'count': '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 3 / 规则 3 / 可见 3',
         'lines': [
             'a · lg.rule · semgrep · C:/src/a.py:1 · high · 待复核',
             'b · lg.rule · semgrep · C:/src/b.py:1 · high · 已确认',
@@ -2615,11 +2624,11 @@ def test_ui_compare_review_status_filter_and_empty_state():
         'exportDisabled': False,
     }
     assert result['falsePositive'] == {
-        'count': '总数 3 / 严重度 3 / 复核状态 1 / 扫描器 3 / 可见 1',
+        'count': '总数 3 / 严重度 3 / 复核状态 1 / 扫描器 3 / 规则 3 / 可见 1',
         'lines': ['c · lg.rule · semgrep · C:/src/c.py:1 · low · 误报'],
         'exportDisabled': False,
     }
-    assert result['empty']['count'] == '总数 3 / 严重度 3 / 复核状态 1 / 扫描器 3 / 可见 0'
+    assert result['empty']['count'] == '总数 3 / 严重度 3 / 复核状态 1 / 扫描器 3 / 规则 3 / 可见 0'
     assert result['empty']['lines'] == ['没有匹配的对比结果。']
     assert result['empty']['exportDisabled'] is True
     assert result['reset'] == {'state': 'all', 'select': 'all'}
@@ -2704,11 +2713,275 @@ def test_ui_compare_scanner_filter_and_empty_state():
       };
     ''')
     assert result['gitleaks'] == {
-        'count': '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 1 / 可见 1',
+        'count': '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 1 / 规则 3 / 可见 1',
         'lines': ['b · lg.rule · gitleaks · C:/src/b.py:1 · high · 已确认'],
         'exportDisabled': False,
     }
-    assert result['empty']['count'] == '总数 3 / 严重度 1 / 复核状态 3 / 扫描器 1 / 可见 0'
+    assert result['empty']['count'] == '总数 3 / 严重度 1 / 复核状态 3 / 扫描器 1 / 规则 3 / 可见 0'
     assert result['empty']['lines'] == ['没有匹配的对比结果。']
     assert result['empty']['exportDisabled'] is True
     assert result['reset'] == {'state': 'all', 'select': 'all'}
+
+
+def test_ui_compare_rule_filter_options_and_empty_state():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: '', checked: false,
+          hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+          listeners: {},
+          querySelectorAll: () => [],
+          contains(node) { return this.items.includes(node); },
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'compare-list') this.items.push(...children);
+          },
+          replaceChildren(...children) { this.items = children; },
+          setAttribute(name, value) { this.attrs[name] = value; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        el.classList = {toggle() {}};
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      const item = (id, rule, scanner, severity) => ({
+        issue_id: id, path: `C:/src/${id}.py`, line: 1,
+        rule_id: rule, scanner, severity, review_status: 'confirmed'
+      });
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 3, issues: [
+          item('a', 'lg.a', 'semgrep', 'high'),
+          item('b', 'lg.b', 'gitleaks', 'high'),
+          item('c', 'lg.b', 'semgrep', 'low')
+        ]},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      const ruleSelect = document.getElementById('compare-rule-filter');
+      const options = () => ruleSelect.items.map((option) => ({
+        text: option.textContent, value: option.value
+      }));
+      const snapshot = () => ({
+        count: document.getElementById('compare-filter-count').textContent,
+        lines: document.getElementById('compare-list').items
+          .map((item) => item.children[0]?.textContent || item.textContent)
+      });
+      renderComparison();
+      const initialOptions = options();
+      state.compareRule = 'lg.b';
+      renderComparison();
+      const ruleOnly = snapshot();
+      state.compareScanner = 'semgrep';
+      state.compareSeverity = 'high';
+      renderComparison();
+      const empty = snapshot();
+      state.compareGroup = 'removed';
+      resetCompareFilters(false);
+      renderComparison();
+      return {
+        initialOptions, ruleOnly, empty,
+        reset: {state: state.compareRule, select: ruleSelect.value, options: options()}
+      };
+    ''')
+    assert result['initialOptions'] == [
+        {'text': '全部规则', 'value': 'all'},
+        {'text': 'lg.a', 'value': 'lg.a'},
+        {'text': 'lg.b', 'value': 'lg.b'},
+    ]
+    assert result['ruleOnly'] == {
+        'count': '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 3 / 规则 2 / 可见 2',
+        'lines': [
+            'b · lg.b · gitleaks · C:/src/b.py:1 · high · 已确认',
+            'c · lg.b · semgrep · C:/src/c.py:1 · low · 已确认',
+        ],
+    }
+    assert result['empty'] == {
+        'count': '总数 3 / 严重度 2 / 复核状态 3 / 扫描器 2 / 规则 2 / 可见 0',
+        'lines': ['没有匹配的对比结果。'],
+    }
+    assert result['reset'] == {
+        'state': 'all', 'select': 'all',
+        'options': [{'text': '全部规则', 'value': 'all'}],
+    }
+
+
+def test_ui_compare_path_group_helpers():
+    result = run_ui('''
+      const items = [
+        {issue_id: 'z', path: 'src/z.py', severity: 'high'},
+        {issue_id: 'a', path: 'src/a.py', severity: 'low'},
+        {issue_id: 'b', path: 'src/a.py', severity: 'high'}
+      ];
+      state.comparison = {
+        added: {count: items.length, issues: items},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareGroupByPath = false;
+      const flat = displayCompareItems().map((item) => item.issue_id);
+      state.compareGroupByPath = true;
+      return {
+        groups: groupCompareItemsByPath(items).map((group) => ({
+          path: group.path, ids: group.items.map((item) => item.issue_id)
+        })),
+        label: comparePathGroupLabel('src/a.py', 2),
+        flat,
+        grouped: displayCompareItems().map((item) => item.issue_id)
+      };
+    ''')
+    assert result == {
+        'groups': [
+            {'path': 'src/a.py', 'ids': ['a', 'b']},
+            {'path': 'src/z.py', 'ids': ['z']},
+        ],
+        'label': 'src/a.py · 2 条',
+        'flat': ['z', 'a', 'b'],
+        'grouped': ['a', 'b', 'z'],
+    }
+
+
+def test_ui_compare_path_group_render_focus_and_filters():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: '', checked: false,
+          hidden: false, items: [], children: [], attrs: {}, dataset: {}, tabIndex: -1,
+          listeners: {},
+          querySelectorAll: () => [],
+          contains(node) { return this.items.includes(node); },
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'compare-list') this.items.push(...children);
+          },
+          replaceChildren(...children) { this.items = children; },
+          setAttribute(name, value) { this.attrs[name] = value; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        el.classList = {toggle() {}};
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      document.getElementById('compare-base').value = 'base-1';
+      document.getElementById('compare-current').value = 'current-1';
+      const item = (id, path, severity) => ({
+        issue_id: id, path, line: 1, severity, rule_id: 'lg.rule',
+        scanner: 'semgrep', review_status: 'confirmed'
+      });
+      state.comparison = {
+        base_audit_id: 'base-1', current_audit_id: 'current-1',
+        added: {count: 3, issues: [
+          item('z', 'src/z.py', 'high'),
+          item('a', 'src/a.py', 'low'),
+          item('b', 'src/a.py', 'high')
+        ]},
+        removed: {count: 0, issues: []}, unchanged: {count: 0, issues: []}
+      };
+      state.compareGroup = 'added';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareGroupByPath = true;
+      state.ready = true;
+      state.comparing = false;
+      state.exportingCompareCsv = false;
+      state.exportingFilteredCompareCsv = false;
+      renderComparison();
+      const list = document.getElementById('compare-list');
+      list.querySelectorAll = (selector) => (
+        selector === 'li[data-compare-index]'
+          ? list.items.filter((item) => item.dataset.compareIndex !== undefined)
+          : []
+      );
+      const snapshot = () => ({
+        nodes: list.items.map((item) => ({
+          text: item.children[0]?.textContent || item.textContent,
+          index: item.dataset.compareIndex || null,
+          tabIndex: item.tabIndex,
+          current: item.attrs['aria-current'] || null
+        })),
+        count: document.getElementById('compare-filter-count').textContent
+      });
+      const initial = snapshot();
+      handleCompareListKeydown({key: 'ArrowDown', target: list.querySelectorAll()[0],
+        preventDefault() {}});
+      const down = state.compareFocusIndex;
+      handleCompareListKeydown({key: 'End', target: list.querySelectorAll()[1],
+        preventDefault() {}});
+      const end = state.compareFocusIndex;
+      state.compareSeverity = 'high';
+      renderComparison();
+      const filtered = snapshot();
+      return {
+        initial, down, end, filtered,
+        exportOrder: displayCompareItems().map((item) => item.issue_id)
+      };
+    ''')
+    assert result['initial']['count'] == '总数 3 / 严重度 3 / 复核状态 3 / 扫描器 3 / 规则 3 / 可见 3'
+    assert result['initial']['nodes'] == [
+        {'text': 'src/a.py · 2 条', 'index': None, 'tabIndex': -1, 'current': None},
+        {'text': 'a · lg.rule · semgrep · src/a.py:1 · low · 已确认',
+         'index': '0', 'tabIndex': 0, 'current': 'true'},
+        {'text': 'b · lg.rule · semgrep · src/a.py:1 · high · 已确认',
+         'index': '1', 'tabIndex': -1, 'current': None},
+        {'text': 'src/z.py · 1 条', 'index': None, 'tabIndex': -1, 'current': None},
+        {'text': 'z · lg.rule · semgrep · src/z.py:1 · high · 已确认',
+         'index': '2', 'tabIndex': -1, 'current': None},
+    ]
+    assert result['down'] == 1
+    assert result['end'] == 2
+    assert result['filtered']['count'] == '总数 3 / 严重度 2 / 复核状态 3 / 扫描器 3 / 规则 3 / 可见 2'
+    assert [node['text'] for node in result['filtered']['nodes']] == [
+        'src/a.py · 1 条',
+        'b · lg.rule · semgrep · src/a.py:1 · high · 已确认',
+        'src/z.py · 1 条',
+        'z · lg.rule · semgrep · src/z.py:1 · high · 已确认',
+    ]
+    assert result['exportOrder'] == ['b', 'z']
