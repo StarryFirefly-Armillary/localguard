@@ -9034,3 +9034,56 @@ def test_ui_group_summary_text_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_group_summary_shortcut_helper():
+    result = run_ui('''
+      const makeEvent = (props) => Object.assign({
+        ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, key: '',
+        preventDefault() { this.prevented = true; }
+      }, props);
+      const parsed = {
+        lower: groupSummaryShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 's'})),
+        upper: groupSummaryShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'S'})),
+        noShift: groupSummaryShortcutFromEvent(makeEvent({ctrlKey: true, key: 's'})),
+        withAlt: groupSummaryShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, altKey: true, key: 's'})),
+        otherKey: groupSummaryShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'a'}))
+      };
+      const panelButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})};
+      const panelInput = {tagName: 'INPUT', isContentEditable: false, closest: () => ({})};
+      const outsideButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => null};
+      state.groupSummaryText = '分组摘要';
+      let downloads = 0;
+      downloadGroupSummaryTextCsv = () => { downloads += 1; };
+      globalThis.document = {activeElement: panelButton, addEventListener() {}};
+      const event = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
+      const handled = handleIssueGroupSummaryShortcut(event);
+      const success = {handled, downloads, prevented: event.prevented};
+      state.groupSummaryText = '';
+      const emptyEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
+      const empty = {
+        handled: handleIssueGroupSummaryShortcut(emptyEvent), downloads,
+        prevented: Boolean(emptyEvent.prevented)
+      };
+      state.groupSummaryText = '分组摘要';
+      document.activeElement = panelInput;
+      const inputEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
+      const input = {
+        handled: handleIssueGroupSummaryShortcut(inputEvent), downloads,
+        prevented: Boolean(inputEvent.prevented)
+      };
+      document.activeElement = outsideButton;
+      const outsideEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
+      const outside = handleIssueGroupSummaryShortcut(outsideEvent);
+      return {parsed, success, empty, input, outside};
+    ''')
+    assert result == {
+        'parsed': {
+            'lower': True, 'upper': True, 'noShift': False,
+            'withAlt': False, 'otherKey': False,
+        },
+        'success': {'handled': True, 'downloads': 1, 'prevented': True},
+        'empty': {'handled': False, 'downloads': 1, 'prevented': False},
+        'input': {'handled': False, 'downloads': 1, 'prevented': False},
+        'outside': False,
+    }

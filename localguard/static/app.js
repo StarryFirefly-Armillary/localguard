@@ -2173,6 +2173,17 @@
     announce(action === 'collapse' ? '已折叠全部分组。' : '已展开全部分组。');
     return true;
   }
+  function groupSummaryShortcutFromEvent(event) {
+    if (!event || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
+    return String(event.key || '').toLowerCase() === 's';
+  }
+  function handleIssueGroupSummaryShortcut(event) {
+    if (!groupSummaryShortcutFromEvent(event) || !issuePanelKeyboardTarget()) return false;
+    if (exportGroupSummaryTextDisabled()) return false;
+    event.preventDefault();
+    downloadGroupSummaryTextCsv();
+    return true;
+  }
   function issueCollapsedGroupBadgeState(groups = [], mode = issueGroupMode()) {
     const total = groups.length;
     const collapsed = mode === 'flat' ? 0
@@ -3698,6 +3709,7 @@
     renderIssues();
   });
   document.addEventListener('keydown', handleIssueGroupShortcut);
+  document.addEventListener('keydown', handleIssueGroupSummaryShortcut);
   $('issue-collapse-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));
   $('issue-expand-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));
   $('issue-collapsed-badge').addEventListener('click', (event) => {
