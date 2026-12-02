@@ -2370,6 +2370,46 @@
     announce('严重度复核进度 CSV 已交给浏览器下载。');
     if (button?.focus) button.focus({ preventScroll: true });
   }
+  function severityDistributionCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-severity-distribution.csv`;
+  }
+  function severityDistributionCsvRows(items = visibleIssues()) {
+    const buckets = {};
+    SEVERITY_ORDER.forEach((level) => { buckets[level] = { count: 0, reviewed: 0 }; });
+    items.forEach((issue) => {
+      const bucket = buckets[severity(issue)];
+      if (!bucket) return;
+      bucket.count += 1;
+      if (reviewOf(issue) !== 'unreviewed') bucket.reviewed += 1;
+    });
+    const rows = [['severity', 'label', 'count', 'reviewed', 'unreviewed', 'percent']];
+    SEVERITY_ORDER.forEach((level) => {
+      const bucket = buckets[level];
+      rows.push([
+        level, SEVERITIES[level], bucket.count, bucket.reviewed,
+        bucket.count - bucket.reviewed,
+        bucket.count ? Math.round(bucket.reviewed / bucket.count * 100) : 0
+      ]);
+    });
+    return rows;
+  }
+  function severityDistributionCsv() {
+    return '\ufeff' + severityDistributionCsvRows().map(csvLine).join('');
+  }
+  function downloadSeverityDistributionCsv(button) {
+    if (exportSeverityProgressDisabled()) return;
+    const blob = new Blob([severityDistributionCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = severityDistributionCsvFilename(state.audit.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('严重度分布 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function reviewNotesCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-review-notes.csv`;
   }
@@ -2600,6 +2640,8 @@
     if (exportQueueButton) exportQueueButton.disabled = exportQueueListDisabled();
     const exportSeverityProgressButton = $('export-severity-progress');
     if (exportSeverityProgressButton) exportSeverityProgressButton.disabled = exportSeverityProgressDisabled();
+    const exportDistributionButton = $('export-severity-distribution');
+    if (exportDistributionButton) exportDistributionButton.disabled = exportSeverityProgressDisabled();
     const exportReviewNotesButton = $('export-review-notes');
     if (exportReviewNotesButton) exportReviewNotesButton.disabled = exportReviewNotesDisabled();
     updateIssueGroupBulkButtons(groups);
@@ -3711,6 +3753,7 @@
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
+  $('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));
   $('export-review-notes').addEventListener('click', (event) => downloadReviewNotesCsv(event.currentTarget));
   $('include-collapsed-groups').addEventListener('change', (event) => {
     state.includeCollapsedGroupsInCsv = event.target.checked;

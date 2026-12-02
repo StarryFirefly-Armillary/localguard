@@ -8588,3 +8588,131 @@ def test_ui_collapsed_group_badge_render_and_toggle():
             'action': 'collapse', 'ariaLabel': '折叠全部组'
         },
     }
+
+
+def test_ui_severity_distribution_csv_helper():
+    result = run_ui('''
+      const controls = {
+        'issue-search': {value: ''}, 'issue-title-search': {value: ''},
+        'review-filter': {value: 'all'}, 'triage-filter': {value: 'all'},
+        'rule-filter': {value: 'all'}, 'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!controls[id]) controls[id] = {value: 'all'};
+          return controls[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severityValue, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue,
+        category: 'other', review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit/1', status: 'completed', issues: [
+        issue('a', 'critical', 'confirmed'), issue('b', 'critical', 'unreviewed'),
+        issue('c', 'high', 'unreviewed'), issue('d', 'medium', 'false_positive'),
+        issue('e', 'unknown', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.ready = true;
+      const allRows = severityDistributionCsvRows();
+      state.unreviewedOnly = true;
+      const queueRows = severityDistributionCsvRows();
+      return {
+        allRows, queueRows, filename: severityDistributionCsvFilename('audit/1'),
+        disabled: exportSeverityProgressDisabled()
+      };
+    ''')
+    assert result['allRows'] == [
+        ['severity', 'label', 'count', 'reviewed', 'unreviewed', 'percent'],
+        ['critical', '严重', 2, 1, 1, 50],
+        ['high', '高危', 1, 0, 1, 0],
+        ['medium', '中危', 1, 1, 0, 100],
+        ['low', '低危', 0, 0, 0, 0],
+        ['info', '提示', 0, 0, 0, 0],
+        ['unknown', '未分级', 1, 0, 1, 0],
+    ]
+    assert result['queueRows'] == [
+        ['severity', 'label', 'count', 'reviewed', 'unreviewed', 'percent'],
+        ['critical', '严重', 1, 0, 1, 0],
+        ['high', '高危', 1, 0, 1, 0],
+        ['medium', '中危', 0, 0, 0, 0],
+        ['low', '低危', 0, 0, 0, 0],
+        ['info', '提示', 0, 0, 0, 0],
+        ['unknown', '未分级', 1, 0, 1, 0],
+    ]
+    assert result['filename'] == 'localguard-audit_1-severity-distribution.csv'
+    assert result['disabled'] is False
+
+
+def test_ui_severity_distribution_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:distribution', revokeObjectURL: () => {}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('issue-title-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         review: 'confirmed', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.ready = true;
+      const button = makeElement('button');
+      downloadSeverityDistributionCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == (
+        '\ufeffseverity,label,count,reviewed,unreviewed,percent\r\n'
+        'critical,严重,0,0,0,0\r\n'
+        'high,高危,1,1,0,100\r\n'
+        'medium,中危,0,0,0,0\r\n'
+        'low,低危,0,0,0,0\r\n'
+        'info,提示,0,0,0,0\r\n'
+        'unknown,未分级,0,0,0,0\r\n'
+    )
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-severity-distribution.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True
