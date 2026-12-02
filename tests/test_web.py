@@ -6300,17 +6300,172 @@ def test_ui_review_status_group_render_and_collapse():
     assert result['initial'] == [
         {
             'label': '未复核 · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1',
-            'expanded': 'true', 'childCount': 4,
+            'expanded': 'true', 'childCount': 5,
         },
         {
             'label': '已确认 · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1',
-            'expanded': 'true', 'childCount': 4,
+            'expanded': 'true', 'childCount': 5,
         },
         {
             'label': '误报 · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1',
-            'expanded': 'true', 'childCount': 4,
+            'expanded': 'true', 'childCount': 5,
         },
     ]
     assert result['collapsedLabel'] == '已确认 · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1'
     assert result['collapsedExpanded'] == 'false'
     assert result['collapsedChildCount'] == 3
+
+
+def test_ui_group_select_all_checkbox_helper():
+    result = run_ui('''
+      globalThis.document = {
+        activeElement: null,
+        getElementById: () => ({value: 'all', classList: {toggle() {}, remove() {}, add() {}}}),
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      renderIssues = () => {};
+      updateControls = () => {};
+      const group = {
+        name: 'src/a.py',
+        items: [
+          {id: 'a', title: 'Finding a', locations: [{path: 'src/a.py', line: '11'}]},
+          {id: 'b', title: 'Finding b', locations: [{path: 'src/a.py', line: '12'}]}
+        ]
+      };
+      state.selectedIssues = new Set();
+      const none = issueGroupSelectionState(group);
+      state.selectedIssues.add('a');
+      const some = issueGroupSelectionState(group);
+      setIssueGroupSelected(group, true);
+      const all = issueGroupSelectionState(group);
+      const idsAfterSelect = [...state.selectedIssues].sort();
+      setIssueGroupSelected(group, false);
+      const idsAfterClear = [...state.selectedIssues].sort();
+      return {none, some, all, idsAfterSelect, idsAfterClear};
+    ''')
+    assert result == {
+        'none': {'selected': 0, 'total': 2, 'all': False, 'some': False},
+        'some': {'selected': 1, 'total': 2, 'all': False, 'some': True},
+        'all': {'selected': 2, 'total': 2, 'all': True, 'some': False},
+        'idsAfterSelect': ['a', 'b'],
+        'idsAfterClear': [],
+    }
+
+
+def test_ui_group_select_all_checkbox_render_and_collapse():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id, path) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review: 'unreviewed', locations: [{path, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'src/a.py'), issue('b', 'src/b.py')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const checkboxOf = (index) => document.getElementById('issues-list').items[index].children[3].children[0];
+      const initial = {
+        count: document.getElementById('issues-list').items[0].children.length,
+        checked: checkboxOf(0).checked,
+        ariaLabel: checkboxOf(0).getAttribute('aria-label')
+      };
+      checkboxOf(0).checked = true;
+      checkboxOf(0).listeners.change();
+      const selected = {
+        ids: [...state.selectedIssues].sort(),
+        checked: checkboxOf(0).checked,
+        count: document.getElementById('selected-count').textContent,
+        batchConfirmDisabled: document.getElementById('batch-confirm').disabled
+      };
+      checkboxOf(0).checked = false;
+      checkboxOf(0).listeners.change();
+      const cleared = {
+        ids: [...state.selectedIssues].sort(),
+        checked: checkboxOf(0).checked,
+        count: document.getElementById('selected-count').textContent
+      };
+      state.issueCollapsedGroups.add('file:src/a.py');
+      renderIssues();
+      const collapsed = {
+        count: document.getElementById('issues-list').items[0].children.length,
+        ids: [...state.selectedIssues].sort()
+      };
+      return {initial, selected, cleared, collapsed};
+    ''')
+    assert result == {
+        'initial': {
+            'count': 5, 'checked': False, 'ariaLabel': '全选本组：src/a.py'
+        },
+        'selected': {
+            'ids': ['a' * 32],
+            'checked': True,
+            'count': '1',
+            'batchConfirmDisabled': False,
+        },
+        'cleared': {'ids': [], 'checked': False, 'count': '0'},
+        'collapsed': {'count': 3, 'ids': []},
+    }

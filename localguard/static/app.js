@@ -1237,6 +1237,20 @@
     renderIssues();
     updateControls();
   }
+  function issueGroupSelectionState(group) {
+    const selected = group.items.filter((issue) => issue.id && state.selectedIssues.has(issue.id)).length;
+    const total = group.items.length;
+    return { selected, total, all: total > 0 && selected === total, some: selected > 0 && selected < total };
+  }
+  function setIssueGroupSelected(group, selected) {
+    if (selected) {
+      selectAllIssuesInGroup(group);
+      return;
+    }
+    group.items.forEach((issue) => { if (issue.id) state.selectedIssues.delete(issue.id); });
+    renderIssues();
+    updateControls();
+  }
   function reviewHistoryExportFilename(auditId) {
     const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';
     return `localguard-review-history-${safe}.csv`;
@@ -2227,7 +2241,21 @@
         selectAllButton.disabled = issueGroupSelectAllDisabled(group, key);
         selectAllButton.addEventListener('click', () => selectAllIssuesInGroup(group));
         section.append(toggle, exportButton, selectAllButton);
-        if (!isIssueGroupCollapsed(key)) group.items.forEach((issue) => section.append(issueCard(issue)));
+        if (!isIssueGroupCollapsed(key)) {
+          const selection = issueGroupSelectionState(group);
+          const selectAllLabel = node('label', 'select-all-label');
+          const selectAllCheckbox = node('input');
+          selectAllCheckbox.type = 'checkbox';
+          selectAllCheckbox.checked = selection.all;
+          selectAllCheckbox.indeterminate = selection.some;
+          if (selectAllCheckbox.setAttribute) {
+            selectAllCheckbox.setAttribute('aria-label', `全选本组：${group.name}`);
+          }
+          selectAllCheckbox.addEventListener('change', () => setIssueGroupSelected(group, selectAllCheckbox.checked));
+          selectAllLabel.append(selectAllCheckbox, node('span', '', '全选本组'));
+          section.append(selectAllLabel);
+          group.items.forEach((issue) => section.append(issueCard(issue)));
+        }
         list.append(section);
       });
     } else if (!items.length) {
