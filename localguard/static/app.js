@@ -284,6 +284,7 @@
       || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('export-group-summary').disabled = exportGroupSummaryDisabled();
+    $('export-group-summary-text').disabled = exportGroupSummaryTextDisabled();
     $('export-queue-list').disabled = exportQueueListDisabled();
     $('export-severity-progress').disabled = exportSeverityProgressDisabled();
     $('export-review-notes').disabled = exportReviewNotesDisabled();

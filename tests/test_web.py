@@ -9150,3 +9150,53 @@ def test_ui_group_summary_text_csv_export_guard():
         'notReadyDisabled': True, 'afterNotReady': 0,
         'readyDisabled': False,
     }
+
+
+def test_ui_group_summary_text_button_sync_in_update_controls():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (id = '') => ({
+        id, textContent: '', value: 'all', checked: false, disabled: false, hidden: false,
+        dataset: {}, attrs: {}, options: [], classList: {toggle() {}, remove() {}, add() {}},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        addEventListener() {}
+      });
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = makeElement(id);
+          return elements[id];
+        },
+        querySelectorAll: () => []
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.groupSummaryText = '分组摘要';
+      state.issueGroupMode = 'flat';
+      state.visibleIssueIds = [];
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      const button = () => elements['export-group-summary-text'].disabled;
+      updateControls();
+      const enabled = button();
+      state.groupSummaryText = '';
+      updateControls();
+      const blank = button();
+      state.groupSummaryText = '分组摘要';
+      state.audit.status = 'running';
+      updateControls();
+      const active = button();
+      state.audit.status = 'completed';
+      state.audit.audit_id = '';
+      updateControls();
+      const noAudit = button();
+      state.audit.audit_id = 'audit-1';
+      state.ready = false;
+      updateControls();
+      const notReady = button();
+      return {enabled, blank, active, noAudit, notReady};
+    ''')
+    assert result == {
+        'enabled': False, 'blank': True, 'active': True,
+        'noAudit': True, 'notReady': True,
+    }
