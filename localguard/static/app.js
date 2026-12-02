@@ -1703,7 +1703,7 @@
   }
 
   function issueGroupModeFromValue(value) {
-    return value === 'file' || value === 'rule' ? value : 'flat';
+    return value === 'file' || value === 'rule' || value === 'review_status' ? value : 'flat';
   }
   function issueGroupMode() {
     return issueGroupModeFromValue(state.issueGroupMode);
@@ -1713,6 +1713,11 @@
   }
   function issueGroupRule(issue) {
     return issueIdentity(issue).rule_id || '无规则';
+  }
+  function issueReviewStatusGroup(issue) {
+    const value = reviewOf(issue);
+    return value === 'confirmed' ? '已确认'
+      : value === 'false_positive' ? '误报' : '未复核';
   }
   function issueGroupKey(mode, name) {
     return `${mode}:${name}`;
@@ -1850,12 +1855,17 @@
   function groupIssuesBy(items, mode) {
     const groups = new Map();
     items.forEach((issue) => {
-      const name = mode === 'rule' ? issueGroupRule(issue) : issueGroupPath(issue);
+      const name = mode === 'rule' ? issueGroupRule(issue)
+        : mode === 'review_status' ? issueReviewStatusGroup(issue)
+          : issueGroupPath(issue);
       if (!groups.has(name)) groups.set(name, []);
       groups.get(name).push(issue);
     });
+    const statusOrder = ['未复核', '已确认', '误报'];
     return Array.from(groups, ([name, groupItems]) => ({name, items: groupItems}))
-      .sort((left, right) => left.name.localeCompare(right.name));
+      .sort((left, right) => mode === 'review_status'
+        ? statusOrder.indexOf(left.name) - statusOrder.indexOf(right.name)
+        : left.name.localeCompare(right.name));
   }
   function issueGroupReviewProgress(items) {
     const total = items.length;
@@ -2002,7 +2012,9 @@
     const mode = issueGroupMode();
     if (mode === 'flat') return filtered;
     return filtered.filter((issue) => {
-      const name = mode === 'rule' ? issueGroupRule(issue) : issueGroupPath(issue);
+      const name = mode === 'rule' ? issueGroupRule(issue)
+        : mode === 'review_status' ? issueReviewStatusGroup(issue)
+          : issueGroupPath(issue);
       return !isIssueGroupCollapsed(issueGroupKey(mode, name));
     });
   }

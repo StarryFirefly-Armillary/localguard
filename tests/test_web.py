@@ -6156,3 +6156,161 @@ def test_ui_severity_progress_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_review_status_group_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'unreviewed'), issue('b', 'confirmed'),
+        issue('c', 'false_positive'), issue('d', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      const groups = groupIssuesBy(visibleIssues(), 'review_status').map((group) => ({
+        name: group.name,
+        ids: group.items.map((item) => item.id.slice(0, 1)),
+        label: issueGroupLabel(group.name, group.items)
+      }));
+      return {
+        mode: issueGroupModeFromValue('review_status'),
+        names: issueReviewStatusGroup({review: 'false_positive'}) + '|'
+          + issueReviewStatusGroup({review: 'confirmed'}) + '|'
+          + issueReviewStatusGroup({review: 'unreviewed'}),
+        groups
+      };
+    ''')
+    assert result['mode'] == 'review_status'
+    assert result['names'] == '误报|已确认|未复核'
+    assert [group['name'] for group in result['groups']] == ['未复核', '已确认', '误报']
+    assert [group['ids'] for group in result['groups']] == [['a', 'd'], ['b'], ['c']]
+    assert result['groups'][0]['label'] == '未复核 · 2 条 · 高危 2 · 确认 0 · 误报 0 · 已复核 0/2'
+    assert result['groups'][1]['label'] == '已确认 · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1'
+    assert result['groups'][2]['label'] == '误报 · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1'
+
+
+def test_ui_review_status_group_render_and_collapse():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'unreviewed'), issue('b', 'confirmed'), issue('c', 'false_positive')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'review_status';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const list = document.getElementById('issues-list');
+      const initial = list.items.map((section) => ({
+        label: section.children[0].textContent,
+        expanded: section.children[0].getAttribute('aria-expanded'),
+        childCount: section.children.length
+      }));
+      state.issueCollapsedGroups.add('review_status:已确认');
+      renderIssues();
+      const collapsed = document.getElementById('issues-list').items[1];
+      return {
+        initial,
+        collapsedLabel: collapsed.children[0].textContent,
+        collapsedExpanded: collapsed.children[0].getAttribute('aria-expanded'),
+        collapsedChildCount: collapsed.children.length
+      };
+    ''')
+    assert result['initial'] == [
+        {
+            'label': '未复核 · 1 条 · 高危 1 · 确认 0 · 误报 0 · 已复核 0/1',
+            'expanded': 'true', 'childCount': 4,
+        },
+        {
+            'label': '已确认 · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1',
+            'expanded': 'true', 'childCount': 4,
+        },
+        {
+            'label': '误报 · 1 条 · 高危 1 · 确认 0 · 误报 1 · 已复核 1/1',
+            'expanded': 'true', 'childCount': 4,
+        },
+    ]
+    assert result['collapsedLabel'] == '已确认 · 1 条 · 高危 1 · 确认 1 · 误报 0 · 已复核 1/1'
+    assert result['collapsedExpanded'] == 'false'
+    assert result['collapsedChildCount'] == 3
