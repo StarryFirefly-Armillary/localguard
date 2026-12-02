@@ -5659,3 +5659,133 @@ def test_ui_review_progress_excludes_collapsed_groups():
         'fileExpanded': {'reviewed': 1, 'total': 3, 'percent': 33},
         'ruleCollapsed': {'reviewed': 1, 'total': 2, 'percent': 50},
     }
+
+
+def test_ui_queue_list_csv_helper_and_disabled_state():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      globalThis.window = {TriageStatus: {statusOf: (triage) => triage?.triage_status || 'none'}};
+      const issue = (id, review, path, line, severity, rule, scanner, triageStatus) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity, category: 'other',
+        rule_id: rule, scanner, review, triage: {triage_status: triageStatus},
+        locations: [{path, line}]
+      });
+      state.audit = {audit_id: 'audit/1', status: 'completed', issues: [
+        issue('a', 'unreviewed', 'src/a.py', '11', 'high', 'lg.rule.a', 'semgrep', 'scored'),
+        issue('b', 'confirmed', 'src/b.py', '22', 'low', 'lg.rule.b', 'gitleaks', 'abstained'),
+        issue('c', 'unreviewed', '=cmd,c.py', '33', 'critical', 'lg.rule.c', 'semgrep', 'uncertain')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.ready = true;
+      const allRows = queueListCsvRows();
+      state.unreviewedOnly = true;
+      const queueRows = queueListCsvRows();
+      elements['issue-search'].value = 'not-found';
+      const emptyDisabled = exportQueueListDisabled();
+      elements['issue-search'].value = '';
+      const readyDisabled = exportQueueListDisabled();
+      state.ready = false;
+      const notReadyDisabled = exportQueueListDisabled();
+      return {
+        allRows, queueRows, emptyDisabled, readyDisabled, notReadyDisabled,
+        filename: queueListCsvFilename('audit/1')
+      };
+    ''')
+    assert result['allRows'] == [
+        ['issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status', 'triage_status'],
+        ['a' * 32, 'lg.rule.a', 'semgrep', 'src/a.py', '11', 'high', 'unreviewed', 'scored'],
+        ['b' * 32, 'lg.rule.b', 'gitleaks', 'src/b.py', '22', 'low', 'confirmed', 'abstained'],
+        ['c' * 32, 'lg.rule.c', 'semgrep', '=cmd,c.py', '33', 'critical', 'unreviewed', 'uncertain'],
+    ]
+    assert result['queueRows'] == [
+        ['issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status', 'triage_status'],
+        ['a' * 32, 'lg.rule.a', 'semgrep', 'src/a.py', '11', 'high', 'unreviewed', 'scored'],
+        ['c' * 32, 'lg.rule.c', 'semgrep', '=cmd,c.py', '33', 'critical', 'unreviewed', 'uncertain'],
+    ]
+    assert result['filename'] == 'localguard-audit_1-queue.csv'
+    assert result['emptyDisabled'] is True
+    assert result['readyDisabled'] is False
+    assert result['notReadyDisabled'] is True
+
+
+def test_ui_queue_list_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: 'all', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:queue', revokeObjectURL: () => {}};
+      globalThis.window = {TriageStatus: {statusOf: () => 'none'}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         rule_id: 'lg.rule.a', scanner: 'semgrep', review: 'unreviewed',
+         locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'low', category: 'other',
+         rule_id: 'lg.rule.b', scanner: 'gitleaks', review: 'confirmed',
+         locations: [{path: 'src/b.py', line: '22'}]}
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = true;
+      state.reviews = new Map();
+      state.ready = true;
+      const button = makeElement('button');
+      downloadQueueListCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == (
+        '\ufeffissue_id,rule_id,scanner,path,line,severity,review_status,triage_status\r\n'
+        + 'a' * 32 + ',lg.rule.a,semgrep,src/a.py,11,high,unreviewed,none\r\n'
+    )
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-queue.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True

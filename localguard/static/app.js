@@ -272,6 +272,7 @@
       || state.exportingFilteredCsv || !state.visibleIssueIds?.length;
     $('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
     $('export-group-summary').disabled = exportGroupSummaryDisabled();
+    $('export-queue-list').disabled = exportQueueListDisabled();
     $('include-collapsed-groups').checked = state.includeCollapsedGroupsInCsv === true;
     $('include-collapsed-groups').disabled = groupSummaryExportModeDisabled();
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
@@ -1176,6 +1177,43 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     announce('分组摘要 CSV 已交给浏览器下载。');
   }
+  function queueListCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-queue.csv`;
+  }
+  function queueListCsvRows(items = visibleIssues()) {
+    const rows = [['issue_id', 'rule_id', 'scanner', 'path', 'line', 'severity', 'review_status', 'triage_status']];
+    items.forEach((issue) => {
+      const identity = issueIdentity(issue);
+      const location = firstValidIssueLocation(issue) || {};
+      const triageStatus = typeof window !== 'undefined' && window.TriageStatus
+        ? window.TriageStatus.statusOf(issue.triage) : '';
+      rows.push([
+        issue.id, identity.rule_id, identity.scanner || identity.engine,
+        location.path, location.line, severity(issue), reviewOf(issue), triageStatus
+      ]);
+    });
+    return rows;
+  }
+  function queueListCsv(items = visibleIssues()) {
+    return '\ufeff' + queueListCsvRows(items).map(csvLine).join('');
+  }
+  function exportQueueListDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive() || !visibleIssues().length;
+  }
+  function downloadQueueListCsv(button) {
+    if (exportQueueListDisabled()) return;
+    const blob = new Blob([queueListCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = queueListCsvFilename(state.audit.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('队列清单 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function groupCsvFilename(auditId, mode, name) {
     const safeAudit = safeCsvToken(auditId, 'audit');
     const safeMode = safeCsvToken(mode, 'group');
@@ -2051,6 +2089,8 @@
     $('issue-review-progress-percent').textContent = `${reviewProgress.percent}%`;
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     updateIssueBulkCopyButton(items.length);
+    const exportQueueButton = $('export-queue-list');
+    if (exportQueueButton) exportQueueButton.disabled = exportQueueListDisabled();
     updateIssueGroupBulkButtons();
     const unreviewedOnly = $('unreviewed-only');
     if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
@@ -3106,6 +3146,7 @@
   $('export-csv').addEventListener('click', exportCsv);
   $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
+  $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
   $('include-collapsed-groups').addEventListener('change', (event) => {
     state.includeCollapsedGroupsInCsv = event.target.checked;
     updateControls();
