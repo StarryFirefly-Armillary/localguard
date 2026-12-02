@@ -8290,3 +8290,99 @@ def test_ui_issue_title_search_render_and_persist():
         'pathValue': 'src/a.py',
         'titleValue': 'lg.rule.a',
     }
+
+
+def test_ui_severity_filter_button_pressed_helper():
+    result = run_ui('''
+      const buttons = ['all', 'high', 'low'].map((severity) => ({
+        dataset: {severity}, attrs: {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      }));
+      const controls = {
+        'severity-filters': {querySelectorAll: () => buttons},
+        'issue-search': {value: ''}, 'issue-title-search': {value: ''},
+        'review-filter': {value: 'all'}, 'triage-filter': {value: 'all'},
+        'rule-filter': {value: 'all'}, 'scanner-filter': {value: 'all'},
+        'issue-sort': {value: 'risk'}, 'unreviewed-only': {checked: false}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => controls[id] || null,
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const pressed = () => buttons.map((button) => button.getAttribute('aria-pressed'));
+      state.severity = 'high';
+      renderSeverityFilterButtons();
+      const high = pressed();
+      restoreIssueFilterState({
+        severity: 'low', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all',
+        search: '', mode: 'flat', sort: 'risk', unreviewedOnly: false
+      });
+      const restored = {severity: state.severity, pressed: pressed()};
+      restoreIssueFilterState(null);
+      const cleared = {severity: state.severity, pressed: pressed()};
+      return {high, restored, cleared};
+    ''')
+    assert result == {
+        'high': ['false', 'true', 'false'],
+        'restored': {'severity': 'low', 'pressed': ['false', 'false', 'true']},
+        'cleared': {'severity': 'all', 'pressed': ['true', 'false', 'false']},
+    }
+
+
+def test_ui_severity_filter_button_pressed_render_and_clear():
+    result = run_ui('''
+      const elements = {};
+      const buttons = ['all', 'high', 'low'].map((severity) => ({
+        dataset: {severity}, attrs: {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      }));
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: (selector) => selector === 'button[data-severity]' ? buttons : [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (id === 'severity-filters') {
+            if (!elements[id]) elements[id] = {id, querySelectorAll: () => buttons};
+            return elements[id];
+          }
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.severity = 'high';
+      state.ready = true;
+      schedulePills = () => {};
+      renderIssues = () => {};
+      const counts = {issueSeverityFilterCounts: issueSeverityFilterCounts()};
+      renderSeverityFilterCounts();
+      const pressed = () => buttons.map((button) => button.getAttribute('aria-pressed'));
+      const rendered = pressed();
+      clearIssueFilters();
+      const cleared = {severity: state.severity, pressed: pressed()};
+      return {rendered, cleared};
+    ''')
+    assert result == {
+        'rendered': ['false', 'true', 'false'],
+        'cleared': {'severity': 'all', 'pressed': ['true', 'false', 'false']},
+    }

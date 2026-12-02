@@ -1910,6 +1910,7 @@
       state.issueSort = 'risk';
       applyIssueSearchValue('');
       setUnreviewedOnly(false);
+      renderSeverityFilterButtons();
       return;
     }
     state.severity = saved.severity;
@@ -1922,6 +1923,21 @@
     setFilterSelectValue('issue-sort', saved.sort);
     state.issueSort = saved.sort;
     applyIssueSearchValue(saved.search);
+    renderSeverityFilterButtons();
+  }
+  function clearIssueFilters() {
+    state.severity = 'all';
+    setUnreviewedOnly(false);
+    renderSeverityFilterButtons();
+    ['issue-search', 'review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'].forEach((id) => {
+      const control = $(id);
+      if (!control) return;
+      if (control.tagName === 'SELECT') control.value = 'all';
+      else control.value = '';
+    });
+    schedulePills();
+    renderIssues();
+    announce('筛选条件已清除。');
   }
   function groupIssuesBy(items, mode) {
     const groups = new Map();
@@ -2230,16 +2246,21 @@
     });
     return counts;
   }
+  function renderSeverityFilterButtons() {
+    const filterGroup = $('severity-filters');
+    const buttons = typeof filterGroup?.querySelectorAll === 'function'
+      ? filterGroup.querySelectorAll('button[data-severity]') : [];
+    buttons.forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.severity === state.severity));
+    });
+  }
   function renderSeverityFilterCounts() {
     const counts = issueSeverityFilterCounts();
     SEVERITY_ORDER.forEach((level) => {
       const badge = $(`severity-count-${level}`);
       if (badge) badge.textContent = String(counts[level]);
     });
-    const buttons = $('severity-filters')?.querySelectorAll('button[data-severity]') || [];
-    buttons.forEach((button) => {
-      button.setAttribute('aria-pressed', String(button.dataset.severity === state.severity));
-    });
+    renderSeverityFilterButtons();
   }
   function reviewProgressIssues() {
     return filteredFindings(issues(), issueFilters());
@@ -3480,27 +3501,10 @@
     const button = event.target.closest('button[data-severity]');
     if (!button) return;
     state.severity = button.dataset.severity;
-    $('severity-filters').querySelectorAll('button').forEach((item) => item.setAttribute('aria-pressed', String(item === button)));
+    renderSeverityFilterButtons();
     schedulePills();
     renderIssues();
   });
-  function clearIssueFilters() {
-    state.severity = 'all';
-    setUnreviewedOnly(false);
-    $('severity-filters').querySelectorAll('button[data-severity]').forEach((item) => {
-      item.setAttribute('aria-pressed', String(item.dataset.severity === 'all'));
-    });
-    ['issue-search', 'review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'].forEach((id) => {
-      const control = $(id);
-      if (!control) return;
-      if (control.tagName === 'SELECT') control.value = 'all';
-      else control.value = '';
-    });
-    schedulePills();
-    renderIssues();
-    announce('筛选条件已清除。');
-  }
-
   $('issue-search').addEventListener('input', renderIssues);
   $('issue-title-search').addEventListener('input', renderIssues);
   $('review-filter').addEventListener('input', (event) => {
