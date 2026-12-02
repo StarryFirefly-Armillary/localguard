@@ -14,6 +14,11 @@
   const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info', 'unknown'];
   const CATEGORIES = { credential_leak: '凭据泄漏', injection: '注入风险', backdoor: '可疑后门', dependency_cve: '依赖漏洞', misconfig: '配置风险', other: '其他风险' };
   const DECISIONS = { confirmed: '已确认', false_positive: '误报', unreviewed: '待复核' };
+  const TRIAGE_FILTER_VALUES = ['likely_true', 'likely_false', 'uncertain', 'abstained', 'none'];
+  const TRIAGE_FILTER_LABELS = {
+    likely_true: '可能是真的', likely_false: '可能误报', uncertain: '不确定',
+    abstained: '模型未判定', none: '未分诊'
+  };
   const state = {
     ready: false, bootstrapped: false, csrf: '', sessionId: '', mode: 'form',
     submitting: false, chatBusy: false, imageBusy: false, exporting: false, exportingCsv: false,
@@ -30,6 +35,7 @@
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
     ruleFilterLabels: new Map(), scannerFilterLabels: new Map(),
+    triageFilterLabels: new Map(Object.entries(TRIAGE_FILTER_LABELS)),
     issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
@@ -1858,7 +1864,7 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const searchable = id === 'rule-filter' || id === 'scanner-filter';
+    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter'].includes(id);
     const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
     if (searchable && !isSelect) {
@@ -2097,7 +2103,9 @@
     };
   }
   function searchFilterLabels(controlId) {
-    return controlId === 'scanner-filter' ? state.scannerFilterLabels : state.ruleFilterLabels;
+    if (controlId === 'scanner-filter') return state.scannerFilterLabels;
+    if (controlId === 'triage-filter') return state.triageFilterLabels;
+    return state.ruleFilterLabels;
   }
   function searchFilterLabelFor(controlId, value) {
     const id = text(value, '');
@@ -2129,6 +2137,9 @@
   function scannerFilterLabelFor(value) { return searchFilterLabelFor('scanner-filter', value); }
   function scannerFilterValueFromInput(value) { return searchFilterValueFromInput('scanner-filter', value); }
   function renderScannerFilterOptions(query = '') { renderSearchFilterOptions('scanner-filter', query); }
+  function triageFilterLabelFor(value) { return searchFilterLabelFor('triage-filter', value); }
+  function triageFilterValueFromInput(value) { return searchFilterValueFromInput('triage-filter', value); }
+  function renderTriageFilterOptions(query = '') { renderSearchFilterOptions('triage-filter', query); }
 
   function filteredFindings(list, filters = {}) {
     const search = text(filters.search).trim().toLocaleLowerCase();
@@ -2153,7 +2164,7 @@
     return {
       severity: state.severity,
       review: $('review-filter')?.value,
-      triage: $('triage-filter')?.value,
+      triage: searchFilterValueFromInput('triage-filter', $('triage-filter')?.value),
       rule_id: ruleFilterValueFromInput($('rule-filter')?.value),
       scanner: searchFilterValueFromInput('scanner-filter', $('scanner-filter')?.value),
       search: $('issue-search')?.value,
@@ -2345,7 +2356,7 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const searchable = id === 'rule-filter' || id === 'scanner-filter';
+    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter'].includes(id);
     const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
     const current = isSelect ? (control.value || 'all') : searchFilterValueFromInput(id, control.value);
@@ -2382,6 +2393,7 @@
     state.scannerFilterLabels = new Map(Object.entries(options.scanner_labels || {}));
     fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
     fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
+    fillFilterSelect('triage-filter', TRIAGE_FILTER_VALUES, '全部分诊');
     applyPendingFilterState();
   }
 
@@ -3454,6 +3466,10 @@
   $('unreviewed-only').addEventListener('change', (event) => {
     state.unreviewedOnly = event.target.checked;
     renderIssues();
+  });
+  $('triage-filter').addEventListener('input', (event) => {
+    renderTriageFilterOptions(event.target.value);
+    if (!text(event.target.value).trim()) renderIssues();
   });
   $('triage-filter').addEventListener('change', renderIssues);
   $('rule-filter').addEventListener('input', (event) => {

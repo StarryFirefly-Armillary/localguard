@@ -7998,3 +7998,110 @@ def test_ui_scanner_search_datalist_render_and_filter_state():
         'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
+
+
+def test_ui_triage_search_helpers():
+    result = run_ui('''
+      const values = {
+        likelyTrue: triageFilterLabelFor('likely_true'),
+        falsePositive: triageFilterLabelFor('likely_false'),
+        fromLabel: triageFilterValueFromInput('likely_false · 可能误报'),
+        fromId: triageFilterValueFromInput('uncertain'),
+        empty: triageFilterValueFromInput(''),
+        raw: triageFilterValueFromInput('custom.triage')
+      };
+      const list = {
+        options: [
+          {value: 'likely_true · 可能是真的', hidden: false},
+          {value: 'likely_false · 可能误报', hidden: false},
+          {value: 'uncertain · 不确定', hidden: false}
+        ]
+      };
+      globalThis.document = {getElementById: (id) => id === 'triage-filter-options' ? list : null};
+      renderTriageFilterOptions('误报');
+      const falsePositive = list.options.map((option) => option.hidden);
+      renderTriageFilterOptions('');
+      const emptyQuery = list.options.map((option) => option.hidden);
+      return {values, falsePositive, emptyQuery};
+    ''')
+    assert result == {
+        'values': {
+            'likelyTrue': 'likely_true · 可能是真的',
+            'falsePositive': 'likely_false · 可能误报',
+            'fromLabel': 'likely_false', 'fromId': 'uncertain',
+            'empty': 'all', 'raw': 'custom.triage',
+        },
+        'falsePositive': [True, False, True],
+        'emptyQuery': [False, False, False],
+    }
+
+
+def test_ui_triage_search_datalist_render_and_filter_state():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id === 'triage-filter' ? 'INPUT' : '');
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const triageInput = document.getElementById('triage-filter');
+      triageInput.setAttribute('list', 'triage-filter-options');
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.severity = 'all';
+      state.ready = true;
+      populateFindingFilters([]);
+      const list = document.getElementById('triage-filter-options');
+      const initial = {
+        inputValue: triageInput.value,
+        options: list.children.map((option) => option.value)
+      };
+      triageInput.value = 'likely_false · 可能误报';
+      const selectedTriage = issueFilters().triage;
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+      triageInput.value = '';
+      const cleared = issueFilters().triage;
+      return {
+        initial, selectedTriage, savedTriage: saved.triage,
+        savedKeys: Object.keys(saved).sort(), cleared
+      };
+    ''')
+    assert result == {
+        'initial': {
+            'inputValue': '',
+            'options': [
+                'likely_true · 可能是真的', 'likely_false · 可能误报',
+                'uncertain · 不确定', 'abstained · 模型未判定', 'none · 未分诊'
+            ],
+        },
+        'selectedTriage': 'likely_false',
+        'savedTriage': 'likely_false',
+        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'cleared': 'all',
+    }
