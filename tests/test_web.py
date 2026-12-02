@@ -8386,3 +8386,65 @@ def test_ui_severity_filter_button_pressed_render_and_clear():
         'rendered': ['false', 'true', 'false'],
         'cleared': {'severity': 'all', 'pressed': ['true', 'false', 'false']},
     }
+
+
+def test_ui_collapse_all_buttons_persist_group_state():
+    result = run_ui('''
+      const controls = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!controls[id]) controls[id] = {value: 'all'};
+          return controls[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.reviews = new Map();
+      let saves = 0;
+      let renders = 0;
+      saveIssueGroupState = () => { saves += 1; };
+      renderIssues = () => { renders += 1; };
+      setAllIssueGroupsCollapsedAndSave(true);
+      const collapsed = {saves, renders, keys: [...state.issueCollapsedGroups]};
+      setAllIssueGroupsCollapsedAndSave(false);
+      const expanded = {saves, renders, keys: [...state.issueCollapsedGroups]};
+      return {collapsed, expanded};
+    ''')
+    assert result == {
+        'collapsed': {'saves': 1, 'renders': 1, 'keys': ['file:src/a.py']},
+        'expanded': {'saves': 2, 'renders': 2, 'keys': []},
+    }
+
+
+def test_ui_collapse_shortcut_does_not_persist_group_state():
+    result = run_ui('''
+      globalThis.document = {
+        activeElement: {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})},
+        getElementById: (id) => ({id, value: 'all'}),
+        addEventListener() {}
+      };
+      state.issueGroupMode = 'file';
+      let saves = 0;
+      let renderOptions = null;
+      saveIssueGroupState = () => { saves += 1; };
+      renderIssues = (options) => { renderOptions = options; };
+      announce = () => {};
+      const event = {
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+        key: 'ArrowLeft', preventDefault() {}
+      };
+      const handled = handleIssueGroupShortcut(event);
+      return {handled, saves, skipPersist: renderOptions?.skipPersist};
+    ''')
+    assert result == {'handled': True, 'saves': 0, 'skipPersist': True}

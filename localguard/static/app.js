@@ -2051,6 +2051,11 @@
     renderIssues();
     announce('已取消选择。');
   }
+  function setAllIssueGroupsCollapsedAndSave(collapsed) {
+    setAllIssueGroupsCollapsed(collapsed);
+    saveIssueGroupState();
+    renderIssues();
+  }
   function setAllIssueGroupsCollapsed(collapsed) {
     const mode = issueGroupMode();
     if (mode === 'flat') return;
@@ -3549,14 +3554,8 @@
     renderIssues();
   });
   document.addEventListener('keydown', handleIssueGroupShortcut);
-  $('issue-collapse-all').addEventListener('click', () => {
-    setAllIssueGroupsCollapsed(true);
-    renderIssues();
-  });
-  $('issue-expand-all').addEventListener('click', () => {
-    setAllIssueGroupsCollapsed(false);
-    renderIssues();
-  });
+  $('issue-collapse-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));
+  $('issue-expand-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);
   $('export-review-history').addEventListener('click', exportReviewHistoryCsv);
