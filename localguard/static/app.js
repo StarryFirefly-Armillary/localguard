@@ -2090,12 +2090,31 @@
     announce(action === 'collapse' ? '已折叠全部分组。' : '已展开全部分组。');
     return true;
   }
-  function updateIssueGroupBulkButtons() {
-    const active = issueGroupMode() !== 'flat';
+  function issueCollapsedGroupBadgeState(groups = [], mode = issueGroupMode()) {
+    const total = groups.length;
+    const collapsed = mode === 'flat' ? 0
+      : groups.filter((group) => isIssueGroupCollapsed(issueGroupKey(mode, group.name))).length;
+    return {
+      total, collapsed, hidden: mode === 'flat' || total === 0,
+      label: `折叠 ${collapsed}/${total} 组`,
+      action: total > 0 && collapsed === total ? 'expand' : 'collapse'
+    };
+  }
+  function updateIssueGroupBulkButtons(groups = []) {
+    const mode = issueGroupMode();
+    const active = mode !== 'flat';
     const collapse = $('issue-collapse-all');
     const expand = $('issue-expand-all');
     if (collapse) collapse.disabled = !active;
     if (expand) expand.disabled = !active;
+    const badge = $('issue-collapsed-badge');
+    if (badge) {
+      const state = issueCollapsedGroupBadgeState(groups, mode);
+      badge.hidden = state.hidden;
+      badge.textContent = state.label;
+      if (badge.dataset) badge.dataset.action = state.action;
+      if (badge.setAttribute) badge.setAttribute('aria-label', state.action === 'expand' ? '展开全部组' : '折叠全部组');
+    }
   }
 
   function ruleNameOf(issue) {
@@ -2583,7 +2602,7 @@
     if (exportSeverityProgressButton) exportSeverityProgressButton.disabled = exportSeverityProgressDisabled();
     const exportReviewNotesButton = $('export-review-notes');
     if (exportReviewNotesButton) exportReviewNotesButton.disabled = exportReviewNotesDisabled();
-    updateIssueGroupBulkButtons();
+    updateIssueGroupBulkButtons(groups);
     const unreviewedOnly = $('unreviewed-only');
     if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
     const sortSelect = $('issue-sort');
@@ -3556,6 +3575,9 @@
   document.addEventListener('keydown', handleIssueGroupShortcut);
   $('issue-collapse-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));
   $('issue-expand-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));
+  $('issue-collapsed-badge').addEventListener('click', (event) => {
+    setAllIssueGroupsCollapsedAndSave(event.currentTarget.dataset.action === 'collapse');
+  });
   $('compare-run').addEventListener('click', runAuditComparison);
   $('compare-export').addEventListener('click', exportComparisonCsv);
   $('export-review-history').addEventListener('click', exportReviewHistoryCsv);

@@ -8448,3 +8448,143 @@ def test_ui_collapse_shortcut_does_not_persist_group_state():
       return {handled, saves, skipPersist: renderOptions?.skipPersist};
     ''')
     assert result == {'handled': True, 'saves': 0, 'skipPersist': True}
+
+
+def test_ui_collapsed_group_badge_helper():
+    result = run_ui('''
+      const groups = [{name: 'a'}, {name: 'b'}, {name: 'c'}];
+      state.issueCollapsedGroups = new Set(['file:a', 'file:b']);
+      const partial = issueCollapsedGroupBadgeState(groups, 'file');
+      state.issueCollapsedGroups = new Set(['file:a', 'file:b', 'file:c']);
+      const all = issueCollapsedGroupBadgeState(groups, 'file');
+      state.issueCollapsedGroups = new Set();
+      const none = issueCollapsedGroupBadgeState(groups, 'file');
+      const flat = issueCollapsedGroupBadgeState(groups, 'flat');
+      const empty = issueCollapsedGroupBadgeState([], 'file');
+      return {partial, all, none, flat, empty};
+    ''')
+    assert result == {
+        'partial': {
+            'total': 3, 'collapsed': 2, 'hidden': False,
+            'label': '折叠 2/3 组', 'action': 'collapse'
+        },
+        'all': {
+            'total': 3, 'collapsed': 3, 'hidden': False,
+            'label': '折叠 3/3 组', 'action': 'expand'
+        },
+        'none': {
+            'total': 3, 'collapsed': 0, 'hidden': False,
+            'label': '折叠 0/3 组', 'action': 'collapse'
+        },
+        'flat': {
+            'total': 3, 'collapsed': 0, 'hidden': True,
+            'label': '折叠 0/3 组', 'action': 'collapse'
+        },
+        'empty': {
+            'total': 0, 'collapsed': 0, 'hidden': True,
+            'label': '折叠 0/0 组', 'action': 'collapse'
+        },
+    }
+
+
+def test_ui_collapsed_group_badge_render_and_toggle():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+          listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll: (selector) => selector === 'button[data-severity]' ? [] : [],
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = Array.from({length: 60}, (_, index) => ({
+        id: String(index).repeat(32), title: `Finding ${index}`, severity: 'high',
+        category: 'other', review: 'unreviewed',
+        locations: [{path: `src/${index < 30 ? 'a' : 'b'}.py`, line: '11'}]
+      }));
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      document.getElementById('issue-search').value = '';
+      document.getElementById('issue-title-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const badge = document.getElementById('issue-collapsed-badge');
+      const snapshot = () => ({
+        hidden: badge.hidden, label: badge.textContent,
+        action: badge.dataset.action, ariaLabel: badge.getAttribute('aria-label')
+      });
+      const initial = snapshot();
+      setAllIssueGroupsCollapsed(true);
+      renderIssues();
+      const allCollapsed = snapshot();
+      setAllIssueGroupsCollapsed(false);
+      renderIssues();
+      const noneCollapsed = snapshot();
+      state.issueGroupMode = 'flat';
+      renderIssues();
+      const flat = snapshot();
+      return {initial, allCollapsed, noneCollapsed, flat};
+    ''')
+    assert result == {
+        'initial': {
+            'hidden': False, 'label': '折叠 1/2 组',
+            'action': 'collapse', 'ariaLabel': '折叠全部组'
+        },
+        'allCollapsed': {
+            'hidden': False, 'label': '折叠 2/2 组',
+            'action': 'expand', 'ariaLabel': '展开全部组'
+        },
+        'noneCollapsed': {
+            'hidden': False, 'label': '折叠 0/2 组',
+            'action': 'collapse', 'ariaLabel': '折叠全部组'
+        },
+        'flat': {
+            'hidden': True, 'label': '折叠 0/0 组',
+            'action': 'collapse', 'ariaLabel': '折叠全部组'
+        },
+    }
