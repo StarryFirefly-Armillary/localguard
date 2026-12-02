@@ -24,6 +24,7 @@
     ready: false, bootstrapped: false, csrf: '', sessionId: '', mode: 'form',
     submitting: false, chatBusy: false, imageBusy: false, exporting: false, exportingCsv: false,
     audit: null, lastArguments: null, pollEpoch: 0, pollTimer: null,
+    severityCountsSeq: 0,
     logSince: 0, logPaused: false, logTimer: null, logTails: 0,
     severity: 'all', unreviewedOnly: false, selectedIssue: '', issueSignature: '', expandedIssues: new Set(),
     reviews: new Map(), reviewNotes: new Map(), reviewMeta: new Map(), noteDrafts: new Map(),
@@ -481,7 +482,12 @@
     } finally { state.submitting = false; updateControls(); }
   }
 
-  function stopPolling() { clearTimeout(state.pollTimer); state.pollTimer = null; state.pollEpoch += 1; }
+  function stopPolling() {
+    clearTimeout(state.pollTimer);
+    state.pollTimer = null;
+    state.pollEpoch += 1;
+    state.severityCountsSeq += 1;
+  }
 
   async function stopAudit() {
     const auditId = state.audit?.audit_id;
@@ -975,16 +981,19 @@
 
   async function pollAudit(epoch) {
     if (epoch !== state.pollEpoch || !state.audit?.audit_id || !state.ready) return;
+    const severitySeq = ++state.severityCountsSeq;
     const auditId = state.audit.audit_id;
     try {
       const data = await tool('get_audit_status', { audit_id: auditId, wait_seconds: 1 }, 20000);
       if (epoch !== state.pollEpoch || state.audit?.audit_id !== auditId) return;
+      if (severitySeq !== state.severityCountsSeq) return;
       if (TERMINAL.has(data.status)) {
         const collected = [...(data.issues || [])];
         let offset = data.next_offset;
         while (data.truncated && Number.isInteger(offset) && offset > 0) {
           const page = await tool('get_audit_status', { audit_id: auditId, offset, limit: 200 }, 20000);
           if (epoch !== state.pollEpoch || state.audit?.audit_id !== auditId) return;
+          if (severitySeq !== state.severityCountsSeq) return;
           collected.push(...(page.issues || []));
           if (!page.truncated) { data.truncated = false; break; }
           if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) break;
@@ -997,6 +1006,7 @@
       state.audit = { ...state.audit, ...data, audit_id: auditId };
       alertIn('poll-alert', '');
       renderAudit();
+      if (severitySeq === state.severityCountsSeq) renderSeverityFilterCounts();
       if (TERMINAL.has(String(state.audit.status).toLowerCase())) {
         loadReviewSummary();
         loadAuditReviewHistory();

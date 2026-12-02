@@ -1296,6 +1296,7 @@ def test_ui_poll_audit_refreshes_summary_after_multipage_completion():
         };
       };
       renderAudit = () => {};
+      renderSeverityFilterCounts = () => {};
       alertIn = () => {};
       announce = () => {};
       loadReviewSummary = () => {
@@ -9213,3 +9214,65 @@ def test_ui_group_summary_text_button_sync_in_update_controls():
         'enabled': False, 'blank': True, 'active': True,
         'noAudit': True, 'notReady': True,
     }
+
+
+def test_ui_severity_badges_refresh_after_poll_audit():
+    result = run_ui('''return (async () => {
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      tool = async () => ({
+        audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [{id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other', review: 'unreviewed'}]
+      });
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      const renders = [];
+      renderSeverityFilterCounts = () => { renders.push(state.audit.issues.length); };
+      await pollAudit(0);
+      return {renders, count: state.audit.issues.length, seq: state.severityCountsSeq};
+    })();
+    ''')
+    assert result == {'renders': [1], 'count': 1, 'seq': 1}
+
+
+def test_ui_severity_badges_poll_audit_ignores_stale_response():
+    result = run_ui('''return (async () => {
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      const issue = (id, severity) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity, category: 'other', review: 'unreviewed'});
+      let resolveOld;
+      const oldPromise = new Promise((resolve) => { resolveOld = resolve; });
+      let calls = 0;
+      tool = async () => {
+        calls += 1;
+        if (calls === 1) return oldPromise;
+        return {audit_id: 'audit-1', status: 'completed', progress: 100,
+          issues: [issue('a', 'high')]};
+      };
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      const renders = [];
+      renderSeverityFilterCounts = () => { renders.push(state.audit.issues.length); };
+      const oldPoll = pollAudit(0);
+      const newPoll = pollAudit(0);
+      await newPoll;
+      resolveOld({audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('b', 'low')]});
+      await oldPoll;
+      return {renders, count: state.audit.issues.length, seq: state.severityCountsSeq};
+    })();
+    ''')
+    assert result == {'renders': [1], 'count': 1, 'seq': 2}
