@@ -9548,3 +9548,79 @@ def test_ui_group_summary_text_cleared_and_guarded_after_audit_switch():
         },
         'blobs': 0,
     }
+
+
+def test_ui_group_summary_text_button_state_after_audit_switch():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        checked: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        querySelectorAll: () => [],
+        createElement: (tag) => makeElement(tag)
+      };
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = (auditId) => auditId === 'audit-with-summary' ? {
+        severity: 'all', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all',
+        sort: 'risk', search: '', unreviewedOnly: false, mode: 'file',
+        groupSummary: '已保存摘要'
+      } : null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      renderSeverityFilterButtons = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      announce = () => {};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-old', status: 'completed', issues: []};
+      state.visibleIssueIds = [];
+      const snapshots = [];
+      const snapshot = (stage) => {
+        updateControls();
+        snapshots.push({
+          stage,
+          summary: state.groupSummaryText,
+          disabled: elements['export-group-summary-text'].disabled
+        });
+      };
+      setIssueGroupSummaryText('旧审计摘要');
+      adoptAudit({audit_id: 'audit-empty', status: 'completed', issues: []});
+      snapshot('empty-before-render');
+      renderIssues = () => { applyPendingFilterState(); snapshot('empty-after-render'); };
+      renderIssues();
+      adoptAudit({audit_id: 'audit-with-summary', status: 'completed', issues: []});
+      snapshot('saved-before-render');
+      renderIssues = () => { applyPendingFilterState(); snapshot('saved-after-render'); };
+      renderIssues();
+      return snapshots;
+    ''')
+    assert result == [
+        {'stage': 'empty-before-render', 'summary': '', 'disabled': True},
+        {'stage': 'empty-after-render', 'summary': '', 'disabled': True},
+        {'stage': 'saved-before-render', 'summary': '已保存摘要', 'disabled': False},
+        {'stage': 'saved-after-render', 'summary': '已保存摘要', 'disabled': False},
+    ]
