@@ -7000,3 +7000,126 @@ def test_ui_issue_sort_render_resets_pagination():
     assert result['signature'] == result['expectedSignature']
     assert result['firstVisibleId'] == '59'
     assert result['sortSelect'] == 'file'
+
+
+def test_ui_severity_filter_counts_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severityValue, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue, category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'critical', 'confirmed'), issue('b', 'critical', 'confirmed'),
+        issue('c', 'high', 'confirmed'), issue('d', 'low', 'unreviewed'),
+        issue('e', 'unknown', 'unreviewed')
+      ]};
+      state.severity = 'high';
+      state.unreviewedOnly = true;
+      state.reviews = new Map();
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      return issueSeverityFilterCounts();
+    ''')
+    assert result == {
+        'critical': 1, 'high': 1, 'medium': 0,
+        'low': 1, 'info': 0, 'unknown': 1,
+    }
+
+
+def test_ui_severity_filter_counts_render():
+    result = run_ui('''
+      const elements = {};
+      const makeButton = (value) => ({
+        dataset: {severity: value}, attrs: {},
+        setAttribute(name, value2) { this.attrs[name] = String(value2); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const severityButtons = ['all', 'critical', 'high', 'medium', 'low', 'info', 'unknown'].map(makeButton);
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+        disabled: false, hidden: false, indeterminate: false,
+        items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll(selector) {
+          return selector === 'button[data-severity]' ? severityButtons : [];
+        },
+        contains(node) { return this.items.includes(node); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'critical', category: 'other',
+         review: 'confirmed', locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'high', category: 'other',
+         review: 'unreviewed', locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'high';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = true;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      return {
+        critical: document.getElementById('severity-count-critical').textContent,
+        high: document.getElementById('severity-count-high').textContent,
+        unknown: document.getElementById('severity-count-unknown').textContent,
+        allPressed: severityButtons[0].getAttribute('aria-pressed'),
+        highPressed: severityButtons[2].getAttribute('aria-pressed')
+      };
+    ''')
+    assert result == {
+        'critical': '1', 'high': '1', 'unknown': '0',
+        'allPressed': 'false', 'highPressed': 'true',
+    }

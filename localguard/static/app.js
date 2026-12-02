@@ -2078,6 +2078,38 @@
       search: $('issue-search')?.value,
     };
   }
+  function severityFilterCountIssues() {
+    const filters = { ...issueFilters(), severity: 'all' };
+    const items = filteredFindings(issues(), filters);
+    const mode = issueGroupMode();
+    if (mode === 'flat') return items;
+    return items.filter((issue) => {
+      const name = mode === 'rule' ? issueGroupRule(issue)
+        : mode === 'review_status' ? issueReviewStatusGroup(issue)
+          : issueGroupPath(issue);
+      return !isIssueGroupCollapsed(issueGroupKey(mode, name));
+    });
+  }
+  function issueSeverityFilterCounts() {
+    const counts = {};
+    SEVERITY_ORDER.forEach((level) => { counts[level] = 0; });
+    severityFilterCountIssues().forEach((issue) => {
+      const level = severity(issue);
+      if (Object.hasOwn(counts, level)) counts[level] += 1;
+    });
+    return counts;
+  }
+  function renderSeverityFilterCounts() {
+    const counts = issueSeverityFilterCounts();
+    SEVERITY_ORDER.forEach((level) => {
+      const badge = $(`severity-count-${level}`);
+      if (badge) badge.textContent = String(counts[level]);
+    });
+    const buttons = $('severity-filters')?.querySelectorAll('button[data-severity]') || [];
+    buttons.forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.severity === state.severity));
+    });
+  }
   function reviewProgressIssues() {
     return filteredFindings(issues(), issueFilters());
   }
@@ -2318,6 +2350,7 @@
     const sortSelect = $('issue-sort');
     if (sortSelect) sortSelect.value = issueSortMode();
     updateIssueGroupSummary();
+    renderSeverityFilterCounts();
     if (!options.skipPersist) {
       saveIssueGroupState();
       saveIssueFilterState();
