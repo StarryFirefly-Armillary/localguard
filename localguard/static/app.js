@@ -35,6 +35,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
+    groupSummaryText: '',
     ruleFilterLabels: new Map(), scannerFilterLabels: new Map(),
     triageFilterLabels: new Map(Object.entries(TRIAGE_FILTER_LABELS)),
     reviewFilterLabels: new Map(Object.entries(DECISIONS)),
@@ -1878,6 +1879,7 @@
         rule_id: value('rule_id') || 'all',
         scanner: value('scanner') || 'all',
         search: value('search'),
+        groupSummary: value('groupSummary'),
         mode: issueGroupModeFromValue(parsed.mode),
         sort: issueSortModeFromValue(parsed.sort),
         unreviewedOnly: parsed.unreviewedOnly === true
@@ -1894,7 +1896,7 @@
       localStorage.setItem(issueFilterStateKey(auditId), JSON.stringify({
         severity: filters.severity, review: filters.review, triage: filters.triage,
         rule_id: filters.rule_id, scanner: filters.scanner,
-        search: combinedIssueSearchValue(),
+        search: combinedIssueSearchValue(), groupSummary: state.groupSummaryText,
         mode: issueGroupMode(), sort: issueSortMode(),
         unreviewedOnly: state.unreviewedOnly === true
       }));
@@ -1936,6 +1938,7 @@
     setFilterSelectValue('issue-sort', pending.sort);
     state.issueSort = pending.sort;
     applyIssueSearchValue(pending.search);
+    setIssueGroupSummaryText(pending.groupSummary);
     state.pendingFilterState = null;
   }
   function restoreIssueFilterState(saved) {
@@ -1949,6 +1952,7 @@
       setFilterSelectValue('issue-sort', 'risk');
       state.issueSort = 'risk';
       applyIssueSearchValue('');
+      setIssueGroupSummaryText('');
       setUnreviewedOnly(false);
       renderSeverityFilterButtons();
       return;
@@ -1963,6 +1967,7 @@
     setFilterSelectValue('issue-sort', saved.sort);
     state.issueSort = saved.sort;
     applyIssueSearchValue(saved.search);
+    setIssueGroupSummaryText(saved.groupSummary);
     renderSeverityFilterButtons();
   }
   function clearIssueFilters() {
@@ -1975,8 +1980,11 @@
       if (control.tagName === 'SELECT') control.value = 'all';
       else control.value = '';
     });
+    setIssueGroupSummaryText('');
     schedulePills();
     renderIssues();
+    setIssueGroupSummaryText('');
+    saveIssueFilterState();
     announce('筛选条件已清除。');
   }
   function groupIssuesBy(items, mode) {
@@ -2044,6 +2052,13 @@
     const stats = issueGroupSeverityStats(visible);
     return `分组 ${groups.length}${collapsed ? ` · 折叠 ${collapsed}` : ''} · 可见 ${visible.length} · 已复核 ${reviewed} · 未复核 ${unreviewed} · 确认 ${decisions.confirmed} · 误报 ${decisions.falsePositive}${stats ? ` · ${stats}` : ''}`;
   }
+  function setIssueGroupSummaryText(value) {
+    state.groupSummaryText = text(value, '');
+    const summary = $('issue-group-summary');
+    if (!summary) return;
+    summary.textContent = state.groupSummaryText;
+    summary.hidden = !state.groupSummaryText;
+  }
   function updateIssueGroupSummary() {
     const summary = $('issue-group-summary');
     const exportButton = $('export-group-summary');
@@ -2056,9 +2071,7 @@
     const collapseStateButton = $('export-group-collapse-state');
     if (collapseStateButton) collapseStateButton.disabled = exportGroupCollapseStateDisabled();
     if (!summary) return;
-    const textValue = issueGroupSummaryText();
-    summary.hidden = !textValue;
-    summary.textContent = textValue;
+    setIssueGroupSummaryText(issueGroupSummaryText());
   }
   function issueDisplayItems() {
     const items = visibleIssues();

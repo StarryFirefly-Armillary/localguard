@@ -5191,8 +5191,8 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
         'saved': {
             'severity': 'high', 'review': 'unreviewed', 'triage': 'all',
             'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
-            'search': '{"path":"token","title":""}',
-            'mode': 'file', 'sort': 'risk', 'unreviewedOnly': True
+                'search': '{"path":"token","title":""}', 'groupSummary': '',
+                'mode': 'file', 'sort': 'risk', 'unreviewedOnly': True
         },
         'oldAfter': None,
         'restored': {
@@ -5292,6 +5292,7 @@ def test_ui_filter_state_saved_on_render():
         'severity': 'low', 'review': 'unreviewed', 'triage': 'all',
         'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
         'search': '{"path":"needle","title":""}',
+        'groupSummary': '分组 0 · 可见 0 · 已复核 0 · 未复核 0 · 确认 0 · 误报 0',
         'mode': 'rule', 'sort': 'file', 'unreviewedOnly': True
     }
 
@@ -7746,7 +7747,7 @@ def test_ui_rule_search_datalist_render_and_filter_state():
         },
         'selectedRule': 'lg.rule.b',
         'savedRule': 'lg.rule.b',
-        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'savedKeys': ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
 
@@ -7997,7 +7998,7 @@ def test_ui_scanner_search_datalist_render_and_filter_state():
         },
         'selectedScanner': 'semgrep',
         'savedScanner': 'semgrep',
-        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'savedKeys': ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
 
@@ -8104,7 +8105,7 @@ def test_ui_triage_search_datalist_render_and_filter_state():
         },
         'selectedTriage': 'likely_false',
         'savedTriage': 'likely_false',
-        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'savedKeys': ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
 
@@ -8210,7 +8211,7 @@ def test_ui_review_search_datalist_render_and_filter_state():
         },
         'selectedReview': 'false_positive',
         'savedReview': 'false_positive',
-        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'savedKeys': ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
 
@@ -8286,7 +8287,7 @@ def test_ui_issue_title_search_render_and_persist():
     ''')
     assert result == {
         'savedSearch': '{"path":"src/a.py","title":"lg.rule.a"}',
-        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'savedKeys': ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'pathValue': 'src/a.py',
         'titleValue': 'lg.rule.a',
     }
@@ -8832,3 +8833,128 @@ def test_ui_group_collapse_state_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_group_summary_text_persistence_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-group-summary': {id: 'issue-group-summary', textContent: '', hidden: false},
+        'issue-search': {value: ''}, 'issue-title-search': {value: ''},
+        'review-filter': {value: 'all'}, 'triage-filter': {value: 'all'},
+        'rule-filter': {value: 'all'}, 'scanner-filter': {value: 'all'},
+        'issue-sort': {value: 'risk'}, 'unreviewed-only': {checked: false}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {id, value: 'all', textContent: '', hidden: false};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const summary = () => ({
+        state: state.groupSummaryText,
+        text: elements['issue-group-summary'].textContent,
+        hidden: elements['issue-group-summary'].hidden
+      });
+      setIssueGroupSummaryText('分组 2 · 可见 5');
+      const set = summary();
+      restoreIssueFilterState({
+        severity: 'all', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all',
+        search: '', groupSummary: '恢复的摘要', mode: 'file', sort: 'risk', unreviewedOnly: false
+      });
+      const restored = summary();
+      restoreIssueFilterState(null);
+      const clearedRestore = summary();
+      schedulePills = () => {};
+      announce = () => {};
+      let saves = 0;
+      renderIssues = () => { elements['issue-group-summary'].textContent = '重新计算的摘要'; };
+      saveIssueFilterState = () => { saves += 1; };
+      setIssueGroupSummaryText('旧摘要');
+      clearIssueFilters();
+      const cleared = { ...summary(), saves };
+      return {set, restored, clearedRestore, cleared};
+    ''')
+    assert result == {
+        'set': {'state': '分组 2 · 可见 5', 'text': '分组 2 · 可见 5', 'hidden': False},
+        'restored': {'state': '恢复的摘要', 'text': '恢复的摘要', 'hidden': False},
+        'clearedRestore': {'state': '', 'text': '', 'hidden': True},
+        'cleared': {'state': '', 'text': '', 'hidden': True, 'saves': 1},
+    }
+
+
+def test_ui_group_summary_text_render_persists():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: (selector) => selector === 'button[data-severity]' ? [] : [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a'), issue('b')]};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.groupSummaryText = '';
+      document.getElementById('issue-search').value = '';
+      document.getElementById('issue-title-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      return {
+        state: state.groupSummaryText,
+        text: document.getElementById('issue-group-summary').textContent,
+        hidden: document.getElementById('issue-group-summary').hidden
+      };
+    ''')
+    assert result == {
+        'state': '分组 1 · 可见 2 · 已复核 0 · 未复核 2 · 确认 0 · 误报 0 · 高危 2',
+        'text': '分组 1 · 可见 2 · 已复核 0 · 未复核 2 · 确认 0 · 误报 0 · 高危 2',
+        'hidden': False,
+    }
