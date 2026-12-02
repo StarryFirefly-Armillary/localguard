@@ -9624,3 +9624,44 @@ def test_ui_group_summary_text_button_state_after_audit_switch():
         {'stage': 'saved-before-render', 'summary': '已保存摘要', 'disabled': False},
         {'stage': 'saved-after-render', 'summary': '已保存摘要', 'disabled': False},
     ]
+
+
+def test_ui_group_summary_shortcut_respects_disabled_export():
+    result = run_ui('''
+      const panelButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})};
+      const exportButton = {id: 'export-group-summary-text'};
+      globalThis.document = {
+        activeElement: panelButton, addEventListener() {},
+        getElementById: (id) => id === 'export-group-summary-text' ? exportButton : null
+      };
+      const makeEvent = () => ({
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 's',
+        prevented: false, preventDefault() { this.prevented = true; }
+      });
+      let downloads = 0;
+      downloadGroupSummaryTextCsv = () => { downloads += 1; };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.groupSummaryText = '';
+      const emptyEvent = makeEvent();
+      const empty = {
+        disabled: exportGroupSummaryTextDisabled(),
+        handled: handleIssueGroupSummaryShortcut(emptyEvent),
+        prevented: emptyEvent.prevented,
+        downloads
+      };
+      state.groupSummaryText = '分组摘要';
+      state.audit.status = 'running';
+      const activeEvent = makeEvent();
+      const active = {
+        disabled: exportGroupSummaryTextDisabled(),
+        handled: handleIssueGroupSummaryShortcut(activeEvent),
+        prevented: activeEvent.prevented,
+        downloads
+      };
+      return {empty, active};
+    ''')
+    assert result == {
+        'empty': {'disabled': True, 'handled': False, 'prevented': False, 'downloads': 0},
+        'active': {'disabled': True, 'handled': False, 'prevented': False, 'downloads': 0},
+    }
