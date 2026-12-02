@@ -9414,3 +9414,56 @@ def test_ui_group_badge_poll_audit_ignores_stale_response():
     })();
     ''')
     assert result == {'bulkUpdates': [['src/a.py']], 'count': 1, 'seq': 2}
+
+
+def test_ui_group_badge_hidden_after_poll_audit_in_flat_mode():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (id = '') => ({
+        id, textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {},
+        setAttribute(name, value) { this.attrs[name] = String(value); }
+      });
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        }
+      };
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.severity = 'all';
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      tool = async () => ({
+        audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [{id: 'a'.repeat(32), title: 'Finding a', severity: 'high',
+          category: 'other', review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]}]
+      });
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      await pollAudit(0);
+      return {
+        hidden: elements['issue-collapsed-badge'].hidden,
+        text: elements['issue-collapsed-badge'].textContent,
+        collapseDisabled: elements['issue-collapse-all'].disabled,
+        expandDisabled: elements['issue-expand-all'].disabled
+      };
+    })();
+    ''')
+    assert result == {
+        'hidden': True,
+        'text': '折叠 0/0 组',
+        'collapseDisabled': True,
+        'expandDisabled': True,
+    }
