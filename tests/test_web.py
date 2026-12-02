@@ -9321,3 +9321,21 @@ def test_ui_group_summary_text_csv_filename_fallback_and_no_audit_guard():
         'disabled': True,
         'blobs': 0,
     }
+
+
+def test_ui_group_summary_text_csv_filename_sanitizes_audit_id():
+    result = run_ui('''
+      return {
+        filename: groupSummaryTextCsvFilename('audit/1'),
+        token: safeCsvToken('audit/1', 'audit')
+      };
+    ''')
+    assert result == {
+        'filename': 'localguard-audit_1-group-summary.csv',
+        'token': 'audit_1',
+    }
+
+
+def test_ui_group_summary_text_csv_filename_call_is_explicit():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+    assert 'groupSummaryTextCsvFilename(state.audit?.audit_id)' in app_js
