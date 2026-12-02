@@ -1229,6 +1229,32 @@
     announce('分组折叠状态 CSV 已交给浏览器下载。');
     if (button?.focus) button.focus({ preventScroll: true });
   }
+  function groupSummaryTextCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-group-summary.csv`;
+  }
+  function groupSummaryTextCsvRows() {
+    return [['summary'], [state.groupSummaryText]];
+  }
+  function groupSummaryTextCsv() {
+    return '\ufeff' + groupSummaryTextCsvRows().map(csvLine).join('');
+  }
+  function exportGroupSummaryTextDisabled() {
+    return !text(state.groupSummaryText).trim();
+  }
+  function downloadGroupSummaryTextCsv(button) {
+    if (exportGroupSummaryTextDisabled()) return;
+    const blob = new Blob([groupSummaryTextCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = groupSummaryTextCsvFilename(state.audit?.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('分组摘要文本 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function queueListCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-queue.csv`;
   }
@@ -2055,6 +2081,8 @@
   function setIssueGroupSummaryText(value) {
     state.groupSummaryText = text(value, '');
     const summary = $('issue-group-summary');
+    const exportTextButton = $('export-group-summary-text');
+    if (exportTextButton) exportTextButton.disabled = exportGroupSummaryTextDisabled();
     if (!summary) return;
     summary.textContent = state.groupSummaryText;
     summary.hidden = !state.groupSummaryText;
@@ -3807,6 +3835,7 @@
   $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
   $('export-group-collapse-state').addEventListener('click', (event) => downloadGroupCollapseStateCsv(event.currentTarget));
+  $('export-group-summary-text').addEventListener('click', (event) => downloadGroupSummaryTextCsv(event.currentTarget));
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
   $('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));

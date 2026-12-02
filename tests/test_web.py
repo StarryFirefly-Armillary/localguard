@@ -8958,3 +8958,79 @@ def test_ui_group_summary_text_render_persists():
         'text': '分组 1 · 可见 2 · 已复核 0 · 未复核 2 · 确认 0 · 误报 0 · 高危 2',
         'hidden': False,
     }
+
+
+def test_ui_group_summary_text_csv_helper():
+    result = run_ui('''
+      state.groupSummaryText = '分组 2 · 可见 5';
+      const rows = groupSummaryTextCsvRows();
+      const csv = groupSummaryTextCsv();
+      state.groupSummaryText = '   ';
+      const blankDisabled = exportGroupSummaryTextDisabled();
+      state.groupSummaryText = '摘要';
+      const readyDisabled = exportGroupSummaryTextDisabled();
+      return {
+        rows, csv, blankDisabled, readyDisabled,
+        filename: groupSummaryTextCsvFilename('audit/1')
+      };
+    ''')
+    assert result == {
+        'rows': [['summary'], ['分组 2 · 可见 5']],
+        'csv': '\ufeffsummary\r\n分组 2 · 可见 5\r\n',
+        'blankDisabled': True,
+        'readyDisabled': False,
+        'filename': 'localguard-audit_1-group-summary.csv',
+    }
+
+
+def test_ui_group_summary_text_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.groupSummaryText = '=cmd,1';
+      const button = makeElement('button');
+      downloadGroupSummaryTextCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == '\ufeffsummary\r\n"\'=cmd,1"\r\n'
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-group-summary.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True
