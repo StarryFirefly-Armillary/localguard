@@ -9467,3 +9467,84 @@ def test_ui_group_badge_hidden_after_poll_audit_in_flat_mode():
         'collapseDisabled': True,
         'expandDisabled': True,
     }
+
+
+def test_ui_group_summary_text_cleared_and_guarded_after_audit_switch():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '',
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      renderSeverityFilterButtons = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      announce = () => {};
+      state.audit = {audit_id: 'audit-old', status: 'completed', issues: []};
+      setIssueGroupSummaryText('旧审计摘要');
+      adoptAudit({audit_id: 'audit-2', status: 'completed', issues: []});
+      const afterSwitch = {
+        summary: state.groupSummaryText,
+        filename: groupSummaryTextCsvFilename(state.audit?.audit_id),
+        disabled: exportGroupSummaryTextDisabled()
+      };
+      state.ready = true;
+      setIssueGroupSummaryText('新审计摘要');
+      const withSummary = {
+        summary: state.groupSummaryText,
+        filename: groupSummaryTextCsvFilename(state.audit?.audit_id),
+        disabled: exportGroupSummaryTextDisabled()
+      };
+      adoptAudit({audit_id: '', status: 'completed', issues: []});
+      const afterEmptySwitch = {
+        summary: state.groupSummaryText,
+        filename: groupSummaryTextCsvFilename(state.audit?.audit_id),
+        disabled: exportGroupSummaryTextDisabled()
+      };
+      downloadGroupSummaryTextCsv();
+      return {afterSwitch, withSummary, afterEmptySwitch, blobs};
+    ''')
+    assert result == {
+        'afterSwitch': {
+            'summary': '', 'filename': 'localguard-audit-2-group-summary.csv', 'disabled': True,
+        },
+        'withSummary': {
+            'summary': '新审计摘要', 'filename': 'localguard-audit-2-group-summary.csv', 'disabled': False,
+        },
+        'afterEmptySwitch': {
+            'summary': '', 'filename': 'localguard-audit-group-summary.csv', 'disabled': True,
+        },
+        'blobs': 0,
+    }
