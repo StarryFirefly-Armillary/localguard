@@ -1967,6 +1967,27 @@
       if (key.startsWith(prefix)) state.issueCollapsedGroups.delete(key);
     });
   }
+  function issueGroupShortcutFromEvent(event) {
+    if (!event || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return '';
+    if (event.key === 'ArrowLeft' || event.key === 'Left') return 'collapse';
+    if (event.key === 'ArrowRight' || event.key === 'Right') return 'expand';
+    return '';
+  }
+  function issuePanelKeyboardTarget() {
+    const active = document.activeElement;
+    if (!active || typeof active.closest !== 'function' || !active.closest('.findings-panel')) return false;
+    const tag = String(active.tagName || '').toLowerCase();
+    return !['input', 'textarea', 'select'].includes(tag) && !active.isContentEditable;
+  }
+  function handleIssueGroupShortcut(event) {
+    const action = issueGroupShortcutFromEvent(event);
+    if (!action || !issuePanelKeyboardTarget() || issueGroupMode() === 'flat') return false;
+    event.preventDefault();
+    setAllIssueGroupsCollapsed(action === 'collapse');
+    renderIssues({ skipPersist: true });
+    announce(action === 'collapse' ? '已折叠全部分组。' : '已展开全部分组。');
+    return true;
+  }
   function updateIssueGroupBulkButtons() {
     const active = issueGroupMode() !== 'flat';
     const collapse = $('issue-collapse-all');
@@ -2191,7 +2212,7 @@
     applyPendingFilterState();
   }
 
-  function renderIssues() {
+  function renderIssues(options = {}) {
     const list = $('issues-list');
     const scrollTop = list.scrollTop;
     const focus = document.activeElement;
@@ -2233,8 +2254,10 @@
     const unreviewedOnly = $('unreviewed-only');
     if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
     updateIssueGroupSummary();
-    saveIssueGroupState();
-    saveIssueFilterState();
+    if (!options.skipPersist) {
+      saveIssueGroupState();
+      saveIssueFilterState();
+    }
     $('results-note').textContent = state.audit ? `显示 ${items.length} / ${all.length} 项${isActive() ? ' · 初步结果，仍在更新' : ''}${state.audit.truncated ? ' · 已截断' : ''}` : '按风险等级、置信度与文件排序';
     list.replaceChildren();
     if (!filtered.length) {
@@ -3160,6 +3183,7 @@
     state.issueGroupMode = issueGroupModeFromValue(event.target.value);
     renderIssues();
   });
+  document.addEventListener('keydown', handleIssueGroupShortcut);
   $('issue-collapse-all').addEventListener('click', () => {
     setAllIssueGroupsCollapsed(true);
     renderIssues();

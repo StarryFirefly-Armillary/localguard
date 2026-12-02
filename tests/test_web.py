@@ -6592,3 +6592,131 @@ def test_ui_review_notes_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_group_collapse_shortcut_helper():
+    result = run_ui('''
+      const makeEvent = (props) => Object.assign({
+        ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, key: '',
+        preventDefault() { this.prevented = true; }
+      }, props);
+      const parsed = {
+        left: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'ArrowLeft'})),
+        right: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'ArrowRight'})),
+        legacyLeft: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'Left'})),
+        noShift: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, key: 'ArrowLeft'})),
+        withAlt: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, altKey: true, key: 'ArrowLeft'})),
+        otherKey: issueGroupShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'a'}))
+      };
+      const panelButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})};
+      const panelInput = {tagName: 'INPUT', isContentEditable: false, closest: () => ({})};
+      const outsideButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => null};
+      globalThis.document = {activeElement: panelButton, addEventListener() {}};
+      const targets = {
+        panelButton: issuePanelKeyboardTarget()
+      };
+      document.activeElement = panelInput;
+      targets.panelInput = issuePanelKeyboardTarget();
+      document.activeElement = outsideButton;
+      targets.outsideButton = issuePanelKeyboardTarget();
+      document.activeElement = panelButton;
+      state.issueGroupMode = 'file';
+      let collapsed = null;
+      let renderOptions = null;
+      let announced = '';
+      setAllIssueGroupsCollapsed = (value) => { collapsed = value; };
+      renderIssues = (options) => { renderOptions = options; };
+      announce = (message) => { announced = message; };
+      const leftEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'ArrowLeft'});
+      const handledLeft = handleIssueGroupShortcut(leftEvent);
+      const leftResult = {
+        handled: handledLeft, collapsed, skipPersist: renderOptions?.skipPersist,
+        prevented: leftEvent.prevented, announced
+      };
+      state.issueGroupMode = 'flat';
+      const flatEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'ArrowRight'});
+      const flatHandled = handleIssueGroupShortcut(flatEvent);
+      return {parsed, targets, leftResult, flatHandled, flatPrevented: Boolean(flatEvent.prevented)};
+    ''')
+    assert result['parsed'] == {
+        'left': 'collapse', 'right': 'expand', 'legacyLeft': 'collapse',
+        'noShift': '', 'withAlt': '', 'otherKey': '',
+    }
+    assert result['targets'] == {
+        'panelButton': True, 'panelInput': False, 'outsideButton': False,
+    }
+    assert result['leftResult'] == {
+        'handled': True, 'collapsed': True, 'skipPersist': True,
+        'prevented': True, 'announced': '已折叠全部分组。',
+    }
+    assert result['flatHandled'] is False
+    assert result['flatPrevented'] is False
+
+
+def test_ui_render_issues_skip_persist_option():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll(selector) {
+          return selector === '[data-focus-key]'
+            ? this.items.filter((item) => item.dataset.focusKey)
+            : [];
+        },
+        contains(node) { return this.items.includes(node); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: []};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      let groupSaves = 0;
+      let filterSaves = 0;
+      saveIssueGroupState = () => { groupSaves += 1; };
+      saveIssueFilterState = () => { filterSaves += 1; };
+      renderIssues({skipPersist: true});
+      return {groupSaves, filterSaves};
+    ''')
+    assert result == {'groupSaves': 0, 'filterSaves': 0}
