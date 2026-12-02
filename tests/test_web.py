@@ -8962,6 +8962,8 @@ def test_ui_group_summary_text_render_persists():
 
 def test_ui_group_summary_text_csv_helper():
     result = run_ui('''
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
       state.groupSummaryText = '分组 2 · 可见 5';
       const rows = groupSummaryTextCsvRows();
       const csv = groupSummaryTextCsv();
@@ -9013,6 +9015,7 @@ def test_ui_group_summary_text_csv_download_and_focus_restore():
       globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
       announce = () => {};
       state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.ready = true;
       state.groupSummaryText = '=cmd,1';
       const button = makeElement('button');
       downloadGroupSummaryTextCsv(button);
@@ -9053,6 +9056,8 @@ def test_ui_group_summary_shortcut_helper():
       const panelInput = {tagName: 'INPUT', isContentEditable: false, closest: () => ({})};
       const outsideButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => null};
       state.groupSummaryText = '分组摘要';
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
       let downloads = 0;
       downloadGroupSummaryTextCsv = () => { downloads += 1; };
       globalThis.document = {activeElement: panelButton, addEventListener() {}};
@@ -9086,4 +9091,62 @@ def test_ui_group_summary_shortcut_helper():
         'empty': {'handled': False, 'downloads': 1, 'prevented': False},
         'input': {'handled': False, 'downloads': 1, 'prevented': False},
         'outside': False,
+    }
+
+
+def test_ui_group_summary_text_csv_export_guard():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      state.groupSummaryText = '分组摘要';
+      state.ready = true;
+      state.audit = {audit_id: '', status: 'completed', issues: []};
+      const noAuditDisabled = exportGroupSummaryTextDisabled();
+      downloadGroupSummaryTextCsv(makeElement('button'));
+      const afterNoAudit = blobs;
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      const activeDisabled = exportGroupSummaryTextDisabled();
+      downloadGroupSummaryTextCsv(makeElement('button'));
+      const afterActive = blobs;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.ready = false;
+      const notReadyDisabled = exportGroupSummaryTextDisabled();
+      downloadGroupSummaryTextCsv(makeElement('button'));
+      const afterNotReady = blobs;
+      state.ready = true;
+      const readyDisabled = exportGroupSummaryTextDisabled();
+      return {
+        noAuditDisabled, afterNoAudit, activeDisabled, afterActive,
+        notReadyDisabled, afterNotReady, readyDisabled
+      };
+    })();
+    ''')
+    assert result == {
+        'noAuditDisabled': True, 'afterNoAudit': 0,
+        'activeDisabled': True, 'afterActive': 0,
+        'notReadyDisabled': True, 'afterNotReady': 0,
+        'readyDisabled': False,
     }

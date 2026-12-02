@@ -1239,7 +1239,8 @@
     return '\ufeff' + groupSummaryTextCsvRows().map(csvLine).join('');
   }
   function exportGroupSummaryTextDisabled() {
-    return !text(state.groupSummaryText).trim();
+    return !state.ready || !state.audit?.audit_id || isActive()
+      || !text(state.groupSummaryText).trim();
   }
   function downloadGroupSummaryTextCsv(button) {
     if (exportGroupSummaryTextDisabled()) return;
