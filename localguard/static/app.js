@@ -2183,7 +2183,8 @@
     if (!groupSummaryShortcutFromEvent(event) || !issuePanelKeyboardTarget()) return false;
     if (exportGroupSummaryTextDisabled()) return false;
     event.preventDefault();
-    downloadGroupSummaryTextCsv();
+    const button = $('export-group-summary-text');
+    downloadGroupSummaryTextCsv(button || undefined);
     return true;
   }
   function issueCollapsedGroupBadgeState(groups = [], mode = issueGroupMode()) {

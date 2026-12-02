@@ -9055,15 +9055,27 @@ def test_ui_group_summary_shortcut_helper():
       const panelButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})};
       const panelInput = {tagName: 'INPUT', isContentEditable: false, closest: () => ({})};
       const outsideButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => null};
+      const exportButton = {id: 'export-group-summary-text', focused: false, focus() { this.focused = true; }};
       state.groupSummaryText = '分组摘要';
       state.ready = true;
       state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
       let downloads = 0;
-      downloadGroupSummaryTextCsv = () => { downloads += 1; };
-      globalThis.document = {activeElement: panelButton, addEventListener() {}};
+      let lastButton = null;
+      downloadGroupSummaryTextCsv = (button) => { downloads += 1; lastButton = button; };
+      globalThis.document = {
+        activeElement: panelButton, addEventListener() {},
+        getElementById: (id) => id === 'export-group-summary-text' ? exportButton : null
+      };
       const event = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
       const handled = handleIssueGroupSummaryShortcut(event);
-      const success = {handled, downloads, prevented: event.prevented};
+      const success = {
+        handled, downloads, prevented: event.prevented,
+        buttonPassed: lastButton === exportButton
+      };
+      globalThis.document.getElementById = () => null;
+      const missingEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
+      const missingHandled = handleIssueGroupSummaryShortcut(missingEvent);
+      const missing = {handled: missingHandled, downloads, buttonPassed: Boolean(lastButton)};
       state.groupSummaryText = '';
       const emptyEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
       const empty = {
@@ -9080,16 +9092,17 @@ def test_ui_group_summary_shortcut_helper():
       document.activeElement = outsideButton;
       const outsideEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 's'});
       const outside = handleIssueGroupSummaryShortcut(outsideEvent);
-      return {parsed, success, empty, input, outside};
+      return {parsed, success, missing, empty, input, outside};
     ''')
     assert result == {
         'parsed': {
             'lower': True, 'upper': True, 'noShift': False,
             'withAlt': False, 'otherKey': False,
         },
-        'success': {'handled': True, 'downloads': 1, 'prevented': True},
-        'empty': {'handled': False, 'downloads': 1, 'prevented': False},
-        'input': {'handled': False, 'downloads': 1, 'prevented': False},
+        'success': {'handled': True, 'downloads': 1, 'prevented': True, 'buttonPassed': True},
+        'missing': {'handled': True, 'downloads': 2, 'buttonPassed': False},
+        'empty': {'handled': False, 'downloads': 2, 'prevented': False},
+        'input': {'handled': False, 'downloads': 2, 'prevented': False},
         'outside': False,
     }
 
