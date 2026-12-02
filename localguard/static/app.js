@@ -19,6 +19,7 @@
     likely_true: '可能是真的', likely_false: '可能误报', uncertain: '不确定',
     abstained: '模型未判定', none: '未分诊'
   };
+  const REVIEW_FILTER_VALUES = ['unreviewed', 'confirmed', 'false_positive'];
   const state = {
     ready: false, bootstrapped: false, csrf: '', sessionId: '', mode: 'form',
     submitting: false, chatBusy: false, imageBusy: false, exporting: false, exportingCsv: false,
@@ -36,6 +37,7 @@
     issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
     ruleFilterLabels: new Map(), scannerFilterLabels: new Map(),
     triageFilterLabels: new Map(Object.entries(TRIAGE_FILTER_LABELS)),
+    reviewFilterLabels: new Map(Object.entries(DECISIONS)),
     issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
@@ -1864,7 +1866,7 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter'].includes(id);
+    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter', 'review-filter'].includes(id);
     const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
     if (searchable && !isSelect) {
@@ -2105,6 +2107,7 @@
   function searchFilterLabels(controlId) {
     if (controlId === 'scanner-filter') return state.scannerFilterLabels;
     if (controlId === 'triage-filter') return state.triageFilterLabels;
+    if (controlId === 'review-filter') return state.reviewFilterLabels;
     return state.ruleFilterLabels;
   }
   function searchFilterLabelFor(controlId, value) {
@@ -2140,6 +2143,9 @@
   function triageFilterLabelFor(value) { return searchFilterLabelFor('triage-filter', value); }
   function triageFilterValueFromInput(value) { return searchFilterValueFromInput('triage-filter', value); }
   function renderTriageFilterOptions(query = '') { renderSearchFilterOptions('triage-filter', query); }
+  function reviewFilterLabelFor(value) { return searchFilterLabelFor('review-filter', value); }
+  function reviewFilterValueFromInput(value) { return searchFilterValueFromInput('review-filter', value); }
+  function renderReviewFilterOptions(query = '') { renderSearchFilterOptions('review-filter', query); }
 
   function filteredFindings(list, filters = {}) {
     const search = text(filters.search).trim().toLocaleLowerCase();
@@ -2163,7 +2169,7 @@
   function issueFilters() {
     return {
       severity: state.severity,
-      review: $('review-filter')?.value,
+      review: searchFilterValueFromInput('review-filter', $('review-filter')?.value),
       triage: searchFilterValueFromInput('triage-filter', $('triage-filter')?.value),
       rule_id: ruleFilterValueFromInput($('rule-filter')?.value),
       scanner: searchFilterValueFromInput('scanner-filter', $('scanner-filter')?.value),
@@ -2356,7 +2362,7 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter'].includes(id);
+    const searchable = ['rule-filter', 'scanner-filter', 'triage-filter', 'review-filter'].includes(id);
     const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
     const current = isSelect ? (control.value || 'all') : searchFilterValueFromInput(id, control.value);
@@ -2394,6 +2400,7 @@
     fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
     fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
     fillFilterSelect('triage-filter', TRIAGE_FILTER_VALUES, '全部分诊');
+    fillFilterSelect('review-filter', REVIEW_FILTER_VALUES, '全部复核状态');
     applyPendingFilterState();
   }
 
@@ -3462,6 +3469,10 @@
   }
 
   $('issue-search').addEventListener('input', renderIssues);
+  $('review-filter').addEventListener('input', (event) => {
+    renderReviewFilterOptions(event.target.value);
+    if (!text(event.target.value).trim()) renderIssues();
+  });
   $('review-filter').addEventListener('change', renderIssues);
   $('unreviewed-only').addEventListener('change', (event) => {
     state.unreviewedOnly = event.target.checked;

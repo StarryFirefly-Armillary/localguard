@@ -8105,3 +8105,109 @@ def test_ui_triage_search_datalist_render_and_filter_state():
         'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
+
+
+def test_ui_review_search_helpers():
+    result = run_ui('''
+      const values = {
+        unreviewed: reviewFilterLabelFor('unreviewed'),
+        confirmed: reviewFilterLabelFor('confirmed'),
+        falsePositive: reviewFilterLabelFor('false_positive'),
+        fromLabel: reviewFilterValueFromInput('false_positive · 误报'),
+        fromId: reviewFilterValueFromInput('confirmed'),
+        empty: reviewFilterValueFromInput(''),
+        raw: reviewFilterValueFromInput('custom.review')
+      };
+      const list = {
+        options: [
+          {value: 'unreviewed · 待复核', hidden: false},
+          {value: 'confirmed · 已确认', hidden: false},
+          {value: 'false_positive · 误报', hidden: false}
+        ]
+      };
+      globalThis.document = {getElementById: (id) => id === 'review-filter-options' ? list : null};
+      renderReviewFilterOptions('误报');
+      const falsePositive = list.options.map((option) => option.hidden);
+      renderReviewFilterOptions('');
+      const emptyQuery = list.options.map((option) => option.hidden);
+      return {values, falsePositive, emptyQuery};
+    ''')
+    assert result == {
+        'values': {
+            'unreviewed': 'unreviewed · 待复核',
+            'confirmed': 'confirmed · 已确认',
+            'falsePositive': 'false_positive · 误报',
+            'fromLabel': 'false_positive', 'fromId': 'confirmed',
+            'empty': 'all', 'raw': 'custom.review',
+        },
+        'falsePositive': [True, True, False],
+        'emptyQuery': [False, False, False],
+    }
+
+
+def test_ui_review_search_datalist_render_and_filter_state():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id === 'review-filter' ? 'INPUT' : '');
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const reviewInput = document.getElementById('review-filter');
+      reviewInput.setAttribute('list', 'review-filter-options');
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.severity = 'all';
+      state.ready = true;
+      populateFindingFilters([]);
+      const list = document.getElementById('review-filter-options');
+      const initial = {
+        inputValue: reviewInput.value,
+        options: list.children.map((option) => option.value)
+      };
+      reviewInput.value = 'false_positive · 误报';
+      const selectedReview = issueFilters().review;
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+      reviewInput.value = '';
+      const cleared = issueFilters().review;
+      return {
+        initial, selectedReview, savedReview: saved.review,
+        savedKeys: Object.keys(saved).sort(), cleared
+      };
+    ''')
+    assert result == {
+        'initial': {
+            'inputValue': '',
+            'options': ['unreviewed · 待复核', 'confirmed · 已确认', 'false_positive · 误报'],
+        },
+        'selectedReview': 'false_positive',
+        'savedReview': 'false_positive',
+        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'cleared': 'all',
+    }
