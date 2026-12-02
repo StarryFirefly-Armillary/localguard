@@ -6720,3 +6720,150 @@ def test_ui_render_issues_skip_persist_option():
       return {groupSaves, filterSaves};
     ''')
     assert result == {'groupSaves': 0, 'filterSaves': 0}
+
+
+def test_ui_issue_pagination_helper():
+    result = run_ui('''
+      const controls = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!controls[id]) controls[id] = {value: 'all'};
+          return controls[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed',
+        issues: Array.from({length: 60}, (_, index) => ({id: String(index).repeat(32)}))};
+      state.reviews = new Map();
+      renderIssues = () => {};
+      state.issueRenderLimit = 50;
+      const initialDisabled = issueLoadMoreDisabled(60);
+      loadMoreIssues();
+      const afterLoad = state.issueRenderLimit;
+      const afterDisabled = issueLoadMoreDisabled(60);
+      state.issueRenderLimit = 100;
+      const allDisabled = issueLoadMoreDisabled(60);
+      return {
+        initialDisabled, afterLoad, afterDisabled, allDisabled,
+        signature: issuePageSignature([{id: 'a'}, {id: 'b'}])
+      };
+    ''')
+    assert result == {
+        'initialDisabled': False, 'afterLoad': 100, 'afterDisabled': True,
+        'allDisabled': True, 'signature': 'a|b',
+    }
+
+
+def test_ui_issue_pagination_render_and_scroll():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) {
+            this.children.push(...children);
+            if (this.id === 'issues-list') this.items.push(...children);
+          },
+          replaceChildren(...children) {
+            this.children = children.slice();
+            if (this.id === 'issues-list') this.items = children.slice();
+          },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = Array.from({length: 60}, (_, index) => ({
+        id: String(index).repeat(32), title: `Finding ${index}`, severity: 'high',
+        category: 'other', review: 'unreviewed',
+        locations: [{path: `src/f${index}.py`, line: String(index + 1)}]
+      }));
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 100;
+      state.issuePageSignature = 'stale';
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const list = document.getElementById('issues-list');
+      const loadMore = document.getElementById('load-more-issues');
+      const initial = {
+        rendered: list.items.length,
+        buttonText: loadMore.textContent,
+        buttonDisabled: loadMore.disabled,
+        filteredCount: document.getElementById('filtered-count').textContent,
+        progress: document.getElementById('issue-review-progress-label').textContent
+      };
+      list.scrollTop = 240;
+      loadMoreIssues();
+      const after = {
+        rendered: document.getElementById('issues-list').items.length,
+        buttonText: document.getElementById('load-more-issues').textContent,
+        buttonDisabled: document.getElementById('load-more-issues').disabled,
+        scrollTop: document.getElementById('issues-list').scrollTop,
+        filteredCount: document.getElementById('filtered-count').textContent,
+        progress: document.getElementById('issue-review-progress-label').textContent
+      };
+      return {initial, after};
+    ''')
+    assert result == {
+        'initial': {
+            'rendered': 50, 'buttonText': '加载更多', 'buttonDisabled': False,
+            'filteredCount': '60', 'progress': '已复核 0 / 总数 60',
+        },
+        'after': {
+            'rendered': 60, 'buttonText': '已全部加载', 'buttonDisabled': True,
+            'scrollTop': 240, 'filteredCount': '60', 'progress': '已复核 0 / 总数 60',
+        },
+    }

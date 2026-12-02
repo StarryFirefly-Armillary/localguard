@@ -3,6 +3,7 @@
 
   const $ = (id) => document.getElementById(id);
   const PAGE_SIZE = 200;
+  const ISSUE_PAGE_SIZE = 50;
   const MAX_HISTORY = 12;
   const HISTORY_BUDGET = 16000;
   const SCANNERS = ['patterns', 'semgrep', 'gitleaks', 'gosec', 'cppcheck', 'pip-audit', 'grype'];
@@ -28,6 +29,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
+    issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
     compareScanner: 'all', compareRule: 'all', compareStatusChangedOnly: false,
@@ -2212,6 +2214,17 @@
     applyPendingFilterState();
   }
 
+  function issuePageSignature(items) {
+    return items.map((issue) => issue.id).join('|');
+  }
+  function issueLoadMoreDisabled(visibleCount = visibleIssues().length) {
+    return state.issueRenderLimit >= visibleCount;
+  }
+  function loadMoreIssues() {
+    if (issueLoadMoreDisabled()) return;
+    state.issueRenderLimit += ISSUE_PAGE_SIZE;
+    renderIssues();
+  }
   function renderIssues(options = {}) {
     const list = $('issues-list');
     const scrollTop = list.scrollTop;
@@ -2221,6 +2234,13 @@
     populateFindingFilters(all);
     const filtered = visibleIssues();
     const items = issueDisplayItems();
+    const signature = issuePageSignature(filtered);
+    if (signature !== state.issuePageSignature) {
+      state.issueRenderLimit = ISSUE_PAGE_SIZE;
+      state.issuePageSignature = signature;
+    }
+    const pageItems = filtered.slice(0, state.issueRenderLimit);
+    const pageIds = new Set(pageItems.map((issue) => issue.id));
     const knownIds = new Set(all.map((issue) => issue.id));
     [...state.selectedIssues].forEach((id) => { if (!knownIds.has(id)) state.selectedIssues.delete(id); });
     state.visibleIssueIds = items.map((issue) => issue.id);
@@ -2232,6 +2252,12 @@
     }
     $('issue-count').textContent = String(all.length);
     $('filtered-count').textContent = String(items.length);
+    const loadMoreButton = $('load-more-issues');
+    if (loadMoreButton) {
+      const noMore = issueLoadMoreDisabled(filtered.length);
+      loadMoreButton.disabled = noMore;
+      loadMoreButton.textContent = noMore ? '已全部加载' : '加载更多';
+    }
     const reviewProgress = issueReviewProgress();
     $('issue-review-progress-label').textContent = `已复核 ${reviewProgress.reviewed} / 总数 ${reviewProgress.total}`;
     const progressBar = $('issue-review-progress');
@@ -2273,6 +2299,8 @@
     } else if (issueGroupMode() !== 'flat') {
       const mode = issueGroupMode();
       groupIssuesBy(filtered, mode).forEach((group) => {
+        const pageGroupItems = group.items.filter((issue) => pageIds.has(issue.id));
+        if (!pageGroupItems.length) return;
         const key = issueGroupKey(mode, group.name);
         const section = node('section', 'issue-group');
         const toggle = node('button', 'button text-button issue-group-toggle',
@@ -2315,7 +2343,7 @@
           selectAllCheckbox.addEventListener('change', () => setIssueGroupSelected(group, selectAllCheckbox.checked));
           selectAllLabel.append(selectAllCheckbox, node('span', '', '全选本组'));
           section.append(selectAllLabel);
-          group.items.forEach((issue) => section.append(issueCard(issue)));
+          pageGroupItems.forEach((issue) => section.append(issueCard(issue)));
         }
         list.append(section);
       });
@@ -2324,7 +2352,7 @@
       empty.append(node('div', 'code-symbol', '∅'), node('h4', '', '没有可见问题'),
                    node('p', '', '所有分组均已折叠，或当前筛选没有匹配项。'));
       list.append(empty);
-    } else items.forEach((issue) => list.append(issueCard(issue)));
+    } else pageItems.forEach((issue) => list.append(issueCard(issue)));
     list.scrollTop = scrollTop;
     if (focusKey && list.contains(focus) === false) {
       [...list.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
@@ -3176,6 +3204,7 @@
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
+  $('load-more-issues').addEventListener('click', loadMoreIssues);
   $('issue-bulk-copy').addEventListener('click', (event) => {
     copyVisibleIssueLocations(event.currentTarget);
   });
