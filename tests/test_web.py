@@ -8716,3 +8716,119 @@ def test_ui_severity_distribution_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_group_collapse_state_csv_helper():
+    result = run_ui('''
+      const controls = {
+        'issue-search': {value: ''}, 'issue-title-search': {value: ''},
+        'review-filter': {value: 'all'}, 'triage-filter': {value: 'all'},
+        'rule-filter': {value: 'all'}, 'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!controls[id]) controls[id] = {value: 'all'};
+          return controls[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, path, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review, locations: [{path, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit/1', status: 'completed', issues: [
+        issue('a', 'src/a.py', 'confirmed'), issue('b', 'src/a.py', 'unreviewed'),
+        issue('c', 'src/b.py', 'false_positive')
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.ready = true;
+      state.reviews = new Map();
+      const rows = groupCollapseStateCsvRows();
+      const flatRows = groupCollapseStateCsvRows('flat');
+      state.issueGroupMode = 'flat';
+      const flatDisabled = exportGroupCollapseStateDisabled();
+      state.issueGroupMode = 'file';
+      const fileDisabled = exportGroupCollapseStateDisabled();
+      return {
+        rows, flatRows, flatDisabled, fileDisabled,
+        filename: groupCollapseStateCsvFilename('audit/1')
+      };
+    ''')
+    assert result['rows'] == [
+        ['group_name', 'group_mode', 'count', 'reviewed', 'unreviewed', 'collapsed', 'percent'],
+        ['src/a.py', 'file', 2, 1, 1, False, 50],
+        ['src/b.py', 'file', 1, 1, 0, True, 100],
+    ]
+    assert result['flatRows'] == []
+    assert result['flatDisabled'] is True
+    assert result['fileDisabled'] is False
+    assert result['filename'] == 'localguard-audit_1-group-collapse-state.csv'
+
+
+def test_ui_group_collapse_state_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:collapse', revokeObjectURL: () => {}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('issue-title-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         review: 'confirmed', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      state.reviews = new Map();
+      state.ready = true;
+      const button = makeElement('button');
+      downloadGroupCollapseStateCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == (
+        '\ufeffgroup_name,group_mode,count,reviewed,unreviewed,collapsed,percent\r\n'
+        'src/a.py,file,1,1,0,true,100\r\n'
+    )
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-group-collapse-state.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True

@@ -1188,6 +1188,46 @@
     setTimeout(() => URL.revokeObjectURL(url), 60000);
     announce('分组摘要 CSV 已交给浏览器下载。');
   }
+  function groupCollapseStateCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-group-collapse-state.csv`;
+  }
+  function groupCollapseStateCsvRows(mode = issueGroupMode()) {
+    if (mode === 'flat') return [];
+    const groups = groupIssuesBy(visibleIssues(), mode)
+      .slice()
+      .sort((left, right) => String(left.name).localeCompare(String(right.name), 'zh-CN'));
+    const rows = [['group_name', 'group_mode', 'count', 'reviewed', 'unreviewed', 'collapsed', 'percent']];
+    groups.forEach((group) => {
+      const count = group.items.length;
+      const reviewed = group.items.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+      rows.push([
+        group.name, mode, count, reviewed, count - reviewed,
+        isIssueGroupCollapsed(issueGroupKey(mode, group.name)),
+        count ? Math.round(reviewed / count * 100) : 0
+      ]);
+    });
+    return rows;
+  }
+  function groupCollapseStateCsv() {
+    return '\ufeff' + groupCollapseStateCsvRows().map(csvLine).join('');
+  }
+  function exportGroupCollapseStateDisabled() {
+    return groupSummaryExportModeDisabled() || !visibleIssues().length;
+  }
+  function downloadGroupCollapseStateCsv(button) {
+    if (exportGroupCollapseStateDisabled()) return;
+    const blob = new Blob([groupCollapseStateCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = groupCollapseStateCsvFilename(state.audit.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('分组折叠状态 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function queueListCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-queue.csv`;
   }
@@ -2013,6 +2053,8 @@
       includeCollapsed.disabled = groupSummaryExportModeDisabled();
     }
     if (exportButton) exportButton.disabled = exportGroupSummaryDisabled();
+    const collapseStateButton = $('export-group-collapse-state');
+    if (collapseStateButton) collapseStateButton.disabled = exportGroupCollapseStateDisabled();
     if (!summary) return;
     const textValue = issueGroupSummaryText();
     summary.hidden = !textValue;
@@ -3751,6 +3793,7 @@
   $('export-csv').addEventListener('click', exportCsv);
   $('export-filtered-csv').addEventListener('click', exportFilteredCsv);
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
+  $('export-group-collapse-state').addEventListener('click', (event) => downloadGroupCollapseStateCsv(event.currentTarget));
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
   $('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));
