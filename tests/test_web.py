@@ -6018,3 +6018,141 @@ def test_ui_severity_review_progress_render():
         'secondLabel': '高危 0/1',
         'secondValue': 0,
     }
+
+
+def test_ui_severity_progress_csv_helper_and_disabled_state():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severityValue, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue, category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit/1', status: 'completed', issues: [
+        issue('a', 'critical', 'confirmed'), issue('b', 'high', 'unreviewed'),
+        issue('c', 'medium', 'confirmed'), issue('d', 'low', 'unreviewed'),
+        issue('e', 'info', 'confirmed'), issue('f', 'unknown', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      const allRows = severityProgressCsvRows();
+      state.unreviewedOnly = true;
+      const queueRows = severityProgressCsvRows();
+      state.unreviewedOnly = false;
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      const collapsedRows = severityProgressCsvRows();
+      const readyDisabled = exportSeverityProgressDisabled();
+      state.ready = false;
+      const notReadyDisabled = exportSeverityProgressDisabled();
+      state.ready = true;
+      state.audit.issues = [];
+      const emptyDisabled = exportSeverityProgressDisabled();
+      return {
+        allRows, queueRows, collapsedRows, readyDisabled, notReadyDisabled, emptyDisabled,
+        filename: severityProgressCsvFilename('audit/1')
+      };
+    ''')
+    expected_all = [
+        ['severity', 'label', 'reviewed', 'total', 'percent'],
+        ['critical', '严重', 1, 1, 100],
+        ['high', '高危', 0, 1, 0],
+        ['medium', '中危', 1, 1, 100],
+        ['low', '低危', 0, 1, 0],
+        ['info', '提示', 1, 1, 100],
+        ['unknown', '未分级', 0, 1, 0],
+    ]
+    expected_collapsed = [list(row) for row in expected_all]
+    expected_collapsed[1] = ['critical', '严重', 0, 0, 0]
+    assert result['allRows'] == expected_all
+    assert result['queueRows'] == expected_all
+    assert result['collapsedRows'] == expected_collapsed
+    assert result['filename'] == 'localguard-audit_1-severity-progress.csv'
+    assert result['readyDisabled'] is False
+    assert result['notReadyDisabled'] is True
+    assert result['emptyDisabled'] is True
+
+
+def test_ui_severity_progress_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: 'all', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:severity', revokeObjectURL: () => {}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'critical', category: 'other',
+         review: 'confirmed', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      const button = makeElement('button');
+      downloadSeverityProgressCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == (
+        '\ufeffseverity,label,reviewed,total,percent\r\n'
+        'critical,严重,1,1,100\r\n'
+        'high,高危,0,0,0\r\n'
+        'medium,中危,0,0,0\r\n'
+        'low,低危,0,0,0\r\n'
+        'info,提示,0,0,0\r\n'
+        'unknown,未分级,0,0,0\r\n'
+    )
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-severity-progress.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True
