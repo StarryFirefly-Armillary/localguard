@@ -2313,6 +2313,41 @@
   function issueLoadMoreDisabled(visibleCount = visibleIssues().length) {
     return state.issueRenderLimit >= visibleCount;
   }
+  function issuePaginationState(total = visibleIssues().length) {
+    const totalPages = Math.max(1, Math.ceil(total / ISSUE_PAGE_SIZE));
+    const currentPage = Math.min(
+      Math.max(1, Math.ceil(state.issueRenderLimit / ISSUE_PAGE_SIZE)),
+      totalPages
+    );
+    return {
+      total, totalPages, currentPage, hasPagination: total > ISSUE_PAGE_SIZE,
+      prevDisabled: currentPage <= 1, nextDisabled: currentPage >= totalPages
+    };
+  }
+  function renderIssuePaginationNav(total) {
+    const nav = $('issue-pagination-nav');
+    const page = issuePaginationState(total);
+    if (nav) nav.hidden = !page.hasPagination;
+    const label = $('issue-page-label');
+    if (label) label.textContent = `第 ${page.currentPage} / ${page.totalPages} 页 · 每页 ${ISSUE_PAGE_SIZE} 条`;
+    const prev = $('issue-page-prev');
+    if (prev) prev.disabled = page.prevDisabled;
+    const next = $('issue-page-next');
+    if (next) next.disabled = page.nextDisabled;
+  }
+  function goToIssuePage(direction, total = visibleIssues().length) {
+    const page = issuePaginationState(total);
+    if (!page.hasPagination) return false;
+    if (direction === 'prev') {
+      if (page.prevDisabled) return false;
+      state.issueRenderLimit = (page.currentPage - 1) * ISSUE_PAGE_SIZE;
+    } else if (direction === 'next') {
+      if (page.nextDisabled) return false;
+      state.issueRenderLimit = Math.min(total, (page.currentPage + 1) * ISSUE_PAGE_SIZE);
+    } else return false;
+    renderIssues();
+    return true;
+  }
   function loadMoreIssues() {
     if (issueLoadMoreDisabled()) return;
     state.issueRenderLimit += ISSUE_PAGE_SIZE;
@@ -2351,6 +2386,7 @@
       loadMoreButton.disabled = noMore;
       loadMoreButton.textContent = noMore ? '已全部加载' : '加载更多';
     }
+    renderIssuePaginationNav(filtered.length);
     const reviewProgress = issueReviewProgress();
     $('issue-review-progress-label').textContent = `已复核 ${reviewProgress.reviewed} / 总数 ${reviewProgress.total}`;
     const progressBar = $('issue-review-progress');
@@ -3302,6 +3338,8 @@
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
   $('load-more-issues').addEventListener('click', loadMoreIssues);
+  $('issue-page-prev').addEventListener('click', () => goToIssuePage('prev'));
+  $('issue-page-next').addEventListener('click', () => goToIssuePage('next'));
   $('issue-bulk-copy').addEventListener('click', (event) => {
     copyVisibleIssueLocations(event.currentTarget);
   });

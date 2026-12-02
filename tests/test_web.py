@@ -7369,3 +7369,149 @@ def test_ui_batch_selection_bar_render_and_clear():
         'initial': {'hidden': False, 'count': '已选 2 项', 'confirmDisabled': False},
         'cleared': {'hidden': True, 'count': '已选 0 项', 'selected': []},
     }
+
+
+def test_ui_pagination_nav_helper():
+    result = run_ui('''
+      state.issueRenderLimit = 50;
+      const first = issuePaginationState(120);
+      state.issueRenderLimit = 100;
+      const second = issuePaginationState(120);
+      state.issueRenderLimit = 150;
+      const last = issuePaginationState(120);
+      const single = issuePaginationState(50);
+      renderIssues = () => {};
+      state.issueRenderLimit = 50;
+      const next = goToIssuePage('next', 120);
+      const afterNext = state.issueRenderLimit;
+      const prev = goToIssuePage('prev', 120);
+      const afterPrev = state.issueRenderLimit;
+      const invalid = goToIssuePage('sideways', 120);
+      return {first, second, last, single, next, afterNext, prev, afterPrev, invalid};
+    ''')
+    assert result == {
+        'first': {
+            'total': 120, 'totalPages': 3, 'currentPage': 1, 'hasPagination': True,
+            'prevDisabled': True, 'nextDisabled': False,
+        },
+        'second': {
+            'total': 120, 'totalPages': 3, 'currentPage': 2, 'hasPagination': True,
+            'prevDisabled': False, 'nextDisabled': False,
+        },
+        'last': {
+            'total': 120, 'totalPages': 3, 'currentPage': 3, 'hasPagination': True,
+            'prevDisabled': False, 'nextDisabled': True,
+        },
+        'single': {
+            'total': 50, 'totalPages': 1, 'currentPage': 1, 'hasPagination': False,
+            'prevDisabled': True, 'nextDisabled': True,
+        },
+        'next': True, 'afterNext': 100, 'prev': True, 'afterPrev': 50, 'invalid': False,
+    }
+
+
+def test_ui_pagination_nav_render_and_scroll():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = Array.from({length: 120}, (_, index) => ({
+        id: String(index).repeat(32), title: `Finding ${index}`, severity: 'high',
+        category: 'other', review: 'unreviewed',
+        locations: [{path: `src/f${index}.py`, line: '11'}]
+      }));
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const snapshot = () => ({
+        hidden: document.getElementById('issue-pagination-nav').hidden,
+        label: document.getElementById('issue-page-label').textContent,
+        prevDisabled: document.getElementById('issue-page-prev').disabled,
+        nextDisabled: document.getElementById('issue-page-next').disabled,
+        rendered: document.getElementById('issues-list').children.length,
+        scrollTop: document.getElementById('issues-list').scrollTop
+      });
+      const first = snapshot();
+      document.getElementById('issues-list').scrollTop = 320;
+      goToIssuePage('next');
+      const second = snapshot();
+      goToIssuePage('next');
+      const third = snapshot();
+      return {first, second, third};
+    ''')
+    assert result == {
+        'first': {
+            'hidden': False, 'label': '第 1 / 3 页 · 每页 50 条',
+            'prevDisabled': True, 'nextDisabled': False,
+            'rendered': 50, 'scrollTop': 0,
+        },
+        'second': {
+            'hidden': False, 'label': '第 2 / 3 页 · 每页 50 条',
+            'prevDisabled': False, 'nextDisabled': False,
+            'rendered': 100, 'scrollTop': 320,
+        },
+        'third': {
+            'hidden': False, 'label': '第 3 / 3 页 · 每页 50 条',
+            'prevDisabled': False, 'nextDisabled': True,
+            'rendered': 120, 'scrollTop': 320,
+        },
+    }
