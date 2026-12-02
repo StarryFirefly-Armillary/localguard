@@ -2307,6 +2307,22 @@
     applyPendingFilterState();
   }
 
+  function issuePositionLabels(items) {
+    const labels = new Map();
+    items.forEach((issue, index) => {
+      labels.set(issue.id, `#${index + 1} of ${items.length}`);
+    });
+    return labels;
+  }
+  function issueGroupPositionLabels(groups) {
+    const labels = new Map();
+    groups.forEach((group) => {
+      group.items.forEach((issue, index) => {
+        labels.set(issue.id, `#${index + 1} of ${group.items.length}`);
+      });
+    });
+    return labels;
+  }
   function issuePageSignature(items) {
     return items.map((issue) => issue.id).join('|');
   }
@@ -2369,6 +2385,11 @@
     }
     const pageItems = filtered.slice(0, state.issueRenderLimit);
     const pageIds = new Set(pageItems.map((issue) => issue.id));
+    const groupMode = issueGroupMode();
+    const groups = groupMode === 'flat' ? [] : groupIssuesBy(filtered, groupMode);
+    const positionLabels = groupMode === 'flat'
+      ? issuePositionLabels(filtered)
+      : issueGroupPositionLabels(groups);
     const knownIds = new Set(all.map((issue) => issue.id));
     [...state.selectedIssues].forEach((id) => { if (!knownIds.has(id)) state.selectedIssues.delete(id); });
     state.visibleIssueIds = items.map((issue) => issue.id);
@@ -2429,9 +2450,9 @@
       else if (state.audit) { title = '当前范围内未报告问题'; description = '这不代表项目不存在风险。请检查扫描器覆盖、不可用项和截断提示。'; }
       empty.append(node('div', 'code-symbol', all.length ? '∅' : '{ }'), node('h4', '', title), node('p', '', description));
       list.append(empty);
-    } else if (issueGroupMode() !== 'flat') {
-      const mode = issueGroupMode();
-      groupIssuesBy(filtered, mode).forEach((group) => {
+    } else if (groupMode !== 'flat') {
+      const mode = groupMode;
+      groups.forEach((group) => {
         const pageGroupItems = group.items.filter((issue) => pageIds.has(issue.id));
         if (!pageGroupItems.length) return;
         const key = issueGroupKey(mode, group.name);
@@ -2476,7 +2497,7 @@
           selectAllCheckbox.addEventListener('change', () => setIssueGroupSelected(group, selectAllCheckbox.checked));
           selectAllLabel.append(selectAllCheckbox, node('span', '', '全选本组'));
           section.append(selectAllLabel);
-          pageGroupItems.forEach((issue) => section.append(issueCard(issue)));
+          pageGroupItems.forEach((issue) => section.append(issueCard(issue, positionLabels.get(issue.id))));
         }
         list.append(section);
       });
@@ -2485,7 +2506,7 @@
       empty.append(node('div', 'code-symbol', '∅'), node('h4', '', '没有可见问题'),
                    node('p', '', '所有分组均已折叠，或当前筛选没有匹配项。'));
       list.append(empty);
-    } else pageItems.forEach((issue) => list.append(issueCard(issue)));
+    } else pageItems.forEach((issue) => list.append(issueCard(issue, positionLabels.get(issue.id))));
     list.scrollTop = scrollTop;
     if (focusKey && list.contains(focus) === false) {
       [...list.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
@@ -2518,7 +2539,7 @@
     return button;
   }
 
-  function issueCard(issue) {
+  function issueCard(issue, positionLabel = '') {
     const id = text(issue.id);
     const level = severity(issue);
     const decision = reviewOf(issue);
@@ -2567,6 +2588,11 @@
       top.append(fb);
     }
     if (typeof issue.confidence === 'number' && Number.isFinite(issue.confidence)) top.append(node('span', 'issue-confidence', `置信度 ${Math.round(Math.max(0, Math.min(1, issue.confidence)) * 100)}%`));
+    if (positionLabel) {
+      const position = node('span', 'issue-position muted', positionLabel);
+      position.setAttribute('aria-label', `问题序号 ${positionLabel}`);
+      top.append(position);
+    }
     card.append(top, node('h4', '', text(issue.title, '未命名问题')), node('p', 'issue-id mono', [id, text(issue.cwe)].filter(Boolean).join(' / ')));
     const locations = locationsOf(issue);
     const locationList = node('div', 'issue-locations');

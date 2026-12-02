@@ -7515,3 +7515,122 @@ def test_ui_pagination_nav_render_and_scroll():
             'rendered': 120, 'scrollTop': 320,
         },
     }
+
+
+def test_ui_issue_position_label_helpers():
+    result = run_ui('''
+      const flat = issuePositionLabels([{id: 'a'}, {id: 'b'}, {id: 'c'}]);
+      const groups = issueGroupPositionLabels([
+        {name: 'x', items: [{id: 'a'}, {id: 'b'}]},
+        {name: 'y', items: [{id: 'c'}]}
+      ]);
+      return {flat: [...flat], groups: [...groups]};
+    ''')
+    assert result == {
+        'flat': [['a', '#1 of 3'], ['b', '#2 of 3'], ['c', '#3 of 3']],
+        'groups': [['a', '#1 of 2'], ['b', '#2 of 2'], ['c', '#1 of 1']],
+    }
+
+
+def test_ui_issue_position_label_render_grouped_flat_and_paged():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id, path) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        review: 'unreviewed', locations: [{path, line: '11'}]
+      });
+      const labelOf = (card) => card.children[0].children.find((child) => String(child.className).includes('issue-position'))?.textContent;
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'src/a.py'), issue('b', 'src/a.py'), issue('c', 'src/b.py')]};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const sections = document.getElementById('issues-list').children;
+      const grouped = {
+        groupCount: sections.length,
+        cards: sections.map((section) => section.children.slice(4).map(labelOf)),
+        collapsedChildCount: sections[1]?.children.length
+      };
+      state.issueGroupMode = 'flat';
+      renderIssues();
+      const flat = document.getElementById('issues-list').children.map(labelOf);
+      const sampleIssues = Array.from({length: 60}, (_, index) => issue(String(index).padStart(2, '0'), `src/f${String(index).padStart(2, '0')}.py`));
+      state.audit.issues = sampleIssues;
+      state.issueSort = 'file';
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      renderIssues();
+      loadMoreIssues();
+      const cards = document.getElementById('issues-list').children;
+      const paged = {first: labelOf(cards[0]), fiftyFirst: labelOf(cards[50]), last: labelOf(cards[59])};
+      return {grouped, flat, paged};
+    ''')
+    assert result == {
+        'grouped': {
+            'groupCount': 2,
+            'cards': [['#1 of 2', '#2 of 2'], []],
+            'collapsedChildCount': 3,
+        },
+        'flat': ['#1 of 3', '#2 of 3', '#3 of 3'],
+        'paged': {'first': '#1 of 60', 'fiftyFirst': '#51 of 60', 'last': '#60 of 60'},
+    }
