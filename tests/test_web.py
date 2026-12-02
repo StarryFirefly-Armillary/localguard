@@ -5157,6 +5157,7 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
       state.audit = {audit_id: 'old-audit', status: 'completed', issues: []};
       state.severity = 'high';
       state.issueGroupMode = 'file';
+      state.unreviewedOnly = true;
       elements['issue-search'].value = 'token';
       elements['review-filter'].value = 'unreviewed';
       elements['triage-filter'].value = 'all';
@@ -5180,19 +5181,22 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
           rule_id: elements['rule-filter'].value,
           scanner: elements['scanner-filter'].value,
           search: elements['issue-search'].value,
-          mode: state.issueGroupMode
+          mode: state.issueGroupMode,
+          unreviewedOnly: state.unreviewedOnly
         }
       };
     ''')
     assert result == {
         'saved': {
             'severity': 'high', 'review': 'unreviewed', 'triage': 'all',
-            'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'token', 'mode': 'file'
+            'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'token',
+            'mode': 'file', 'unreviewedOnly': True
         },
         'oldAfter': None,
         'restored': {
             'severity': 'all', 'review': 'all', 'triage': 'all',
-            'rule_id': 'all', 'scanner': 'all', 'search': '', 'mode': 'file'
+            'rule_id': 'all', 'scanner': 'all', 'search': '', 'mode': 'file',
+            'unreviewedOnly': False
         },
     }
 
@@ -5272,6 +5276,7 @@ def test_ui_filter_state_saved_on_render():
       state.changedFiles = new Set();
       state.exportingFilteredCsv = false;
       state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = true;
       document.getElementById('issue-search').value = 'needle';
       document.getElementById('review-filter').value = 'unreviewed';
       document.getElementById('triage-filter').value = 'all';
@@ -5282,7 +5287,8 @@ def test_ui_filter_state_saved_on_render():
     ''')
     assert result == {
         'severity': 'low', 'review': 'unreviewed', 'triage': 'all',
-        'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'needle', 'mode': 'rule'
+        'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'needle',
+        'mode': 'rule', 'unreviewedOnly': True
     }
 
 
@@ -5789,3 +5795,77 @@ def test_ui_queue_list_csv_download_and_focus_restore():
     assert result['removed'] is True
     assert result['focused'] is True
     assert result['activeElement'] is True
+
+
+def test_ui_unreviewed_only_filter_state_restore_and_clear():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {
+        'unreviewed-only': {checked: false},
+        'severity-filters': {querySelectorAll: () => []}
+      };
+      const makeElement = () => ({
+        value: 'all', checked: false, classList: {toggle() {}, remove() {}, add() {}},
+        replaceChildren() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = makeElement();
+          return elements[id];
+        },
+        createElement: () => makeElement(),
+        querySelectorAll: () => []
+      };
+      stopPolling = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      schedulePills = () => {};
+      renderIssues = () => {};
+      const baseState = {
+        severity: 'all', review: 'all', triage: 'all', rule_id: 'all',
+        scanner: 'all', search: '', mode: 'flat'
+      };
+      localStorage.setItem(issueFilterStateKey('audit-a'), JSON.stringify({
+        ...baseState, unreviewedOnly: true
+      }));
+      localStorage.setItem(issueFilterStateKey('audit-b'), JSON.stringify({
+        ...baseState, unreviewedOnly: false
+      }));
+      adoptAudit({audit_id: 'audit-a', status: 'completed', issues: []});
+      const auditA = {
+        state: state.unreviewedOnly,
+        checkbox: elements['unreviewed-only'].checked
+      };
+      adoptAudit({audit_id: 'audit-b', status: 'completed', issues: []});
+      const auditB = {
+        state: state.unreviewedOnly,
+        checkbox: elements['unreviewed-only'].checked
+      };
+      setUnreviewedOnly(true);
+      saveIssueFilterState();
+      setUnreviewedOnly(false);
+      saveIssueFilterState();
+      const cleared = {
+        state: state.unreviewedOnly,
+        checkbox: elements['unreviewed-only'].checked,
+        saved: JSON.parse(localStorage.getItem(issueFilterStateKey('audit-b'))).unreviewedOnly
+      };
+      return {auditA, auditB, cleared};
+    ''')
+    assert result == {
+        'auditA': {'state': True, 'checkbox': True},
+        'auditB': {'state': False, 'checkbox': False},
+        'cleared': {'state': False, 'checkbox': False, 'saved': False},
+    }

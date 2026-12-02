@@ -909,9 +909,7 @@
     state.issueGroupMode = savedGroupState ? savedGroupState.mode
       : savedFilterState ? savedFilterState.mode : 'flat';
     if (savedGroupState) state.issueCollapsedGroups = new Set(savedGroupState.collapsed);
-    state.unreviewedOnly = false;
-    const unreviewedOnly = $('unreviewed-only');
-    if (unreviewedOnly) unreviewedOnly.checked = false;
+    setUnreviewedOnly(false);
     restoreIssueFilterState(savedFilterState);
     state.reviews.clear();
     state.reviewNotes.clear();
@@ -1780,7 +1778,8 @@
         rule_id: value('rule_id') || 'all',
         scanner: value('scanner') || 'all',
         search: value('search'),
-        mode: issueGroupModeFromValue(parsed.mode)
+        mode: issueGroupModeFromValue(parsed.mode),
+        unreviewedOnly: parsed.unreviewedOnly === true
       };
     } catch {
       return null;
@@ -1791,7 +1790,7 @@
     if (!auditId || typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(issueFilterStateKey(auditId), JSON.stringify({
-        ...issueFilters(), mode: issueGroupMode()
+        ...issueFilters(), mode: issueGroupMode(), unreviewedOnly: state.unreviewedOnly === true
       }));
     } catch {
       // localStorage may be disabled; filters continue in memory only.
@@ -1806,6 +1805,11 @@
     if (!control) return;
     const valid = [...(control.options || [])].some((option) => option.value === value);
     control.value = valid ? value : 'all';
+  }
+  function setUnreviewedOnly(value) {
+    state.unreviewedOnly = value === true;
+    const control = $('unreviewed-only');
+    if (control) control.checked = state.unreviewedOnly;
   }
   function applyPendingFilterState() {
     const pending = state.pendingFilterState;
@@ -1829,9 +1833,11 @@
       setFilterSelectValue('scanner-filter', 'all');
       const search = $('issue-search');
       if (search) search.value = '';
+      setUnreviewedOnly(false);
       return;
     }
     state.severity = saved.severity;
+    setUnreviewedOnly(saved.unreviewedOnly);
     state.pendingFilterState = { ...saved };
     setFilterSelectValue('review-filter', saved.review);
     setFilterSelectValue('triage-filter', saved.triage);
@@ -2976,9 +2982,7 @@
   });
   function clearIssueFilters() {
     state.severity = 'all';
-    state.unreviewedOnly = false;
-    const unreviewedOnly = $('unreviewed-only');
-    if (unreviewedOnly) unreviewedOnly.checked = false;
+    setUnreviewedOnly(false);
     $('severity-filters').querySelectorAll('button[data-severity]').forEach((item) => {
       item.setAttribute('aria-pressed', String(item.dataset.severity === 'all'));
     });
