@@ -1240,7 +1240,7 @@
     announce('分组折叠状态 CSV 已交给浏览器下载。');
     if (button?.focus) button.focus({ preventScroll: true });
   }
-  function groupSummaryTextCsvFilename(auditId) {
+  function groupSummaryTextCsvFilename(auditId = state.audit?.audit_id) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-group-summary.csv`;
   }
   function groupSummaryTextCsvRows() {

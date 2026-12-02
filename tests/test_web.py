@@ -9276,3 +9276,48 @@ def test_ui_severity_badges_poll_audit_ignores_stale_response():
     })();
     ''')
     assert result == {'renders': [1], 'count': 1, 'seq': 2}
+
+
+def test_ui_group_summary_text_csv_filename_fallback_and_no_audit_guard():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      state.audit = {audit_id: '', status: 'completed', issues: []};
+      state.ready = true;
+      state.groupSummaryText = '分组摘要';
+      const filename = groupSummaryTextCsvFilename();
+      const explicitUndefined = groupSummaryTextCsvFilename(undefined);
+      const disabled = exportGroupSummaryTextDisabled();
+      downloadGroupSummaryTextCsv(makeElement('button'));
+      return {filename, explicitUndefined, disabled, blobs};
+    })();
+    ''')
+    assert result == {
+        'filename': 'localguard-audit-group-summary.csv',
+        'explicitUndefined': 'localguard-audit-group-summary.csv',
+        'disabled': True,
+        'blobs': 0,
+    }
