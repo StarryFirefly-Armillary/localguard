@@ -28,7 +28,7 @@
     exportingReviewHistory: false, exportingFilteredCsv: false,
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
-    issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
+    issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
     issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
@@ -1719,6 +1719,34 @@
     return { rule_id: ruleId, scanner, engine };
   }
 
+  function issueSortModeFromValue(value) {
+    return ['risk', 'file', 'severity', 'review_status', 'rule'].includes(value) ? value : 'risk';
+  }
+  function issueSortMode() {
+    return issueSortModeFromValue(state.issueSort);
+  }
+  function sortIssuesByMode(items, mode = issueSortMode()) {
+    const modeValue = issueSortModeFromValue(mode);
+    if (modeValue === 'risk') return items.slice();
+    const reviewOrder = ['unreviewed', 'confirmed', 'false_positive'];
+    const lineOf = (issue) => Number(firstValidIssueLocation(issue)?.line) || 0;
+    const keyOf = (issue) => {
+      if (modeValue === 'file') return [issueGroupPath(issue), lineOf(issue)];
+      if (modeValue === 'severity') return [SEVERITY_ORDER.indexOf(severity(issue))];
+      if (modeValue === 'review_status') return [reviewOrder.indexOf(reviewOf(issue))];
+      return [issueIdentity(issue).rule_id];
+    };
+    return items.map((issue, index) => ({issue, index, key: keyOf(issue)}))
+      .sort((left, right) => {
+        const keys = left.key.map((value, position) => {
+          const other = right.key[position];
+          if (typeof value === 'number' && typeof other === 'number') return value - other;
+          return String(value).localeCompare(String(other), 'zh-CN');
+        });
+        return (keys.find((result) => result !== 0) || 0) || left.index - right.index;
+      })
+      .map((entry) => entry.issue);
+  }
   function issueGroupModeFromValue(value) {
     return value === 'file' || value === 'rule' || value === 'review_status' ? value : 'flat';
   }
@@ -1802,6 +1830,7 @@
         scanner: value('scanner') || 'all',
         search: value('search'),
         mode: issueGroupModeFromValue(parsed.mode),
+        sort: issueSortModeFromValue(parsed.sort),
         unreviewedOnly: parsed.unreviewedOnly === true
       };
     } catch {
@@ -1813,7 +1842,8 @@
     if (!auditId || typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(issueFilterStateKey(auditId), JSON.stringify({
-        ...issueFilters(), mode: issueGroupMode(), unreviewedOnly: state.unreviewedOnly === true
+        ...issueFilters(), mode: issueGroupMode(), sort: issueSortMode(),
+        unreviewedOnly: state.unreviewedOnly === true
       }));
     } catch {
       // localStorage may be disabled; filters continue in memory only.
@@ -1842,6 +1872,8 @@
     setFilterSelectValue('triage-filter', pending.triage);
     setFilterSelectValue('rule-filter', pending.rule_id);
     setFilterSelectValue('scanner-filter', pending.scanner);
+    setFilterSelectValue('issue-sort', pending.sort);
+    state.issueSort = pending.sort;
     const search = $('issue-search');
     if (search) search.value = pending.search;
     state.pendingFilterState = null;
@@ -1854,6 +1886,8 @@
       setFilterSelectValue('triage-filter', 'all');
       setFilterSelectValue('rule-filter', 'all');
       setFilterSelectValue('scanner-filter', 'all');
+      setFilterSelectValue('issue-sort', 'risk');
+      state.issueSort = 'risk';
       const search = $('issue-search');
       if (search) search.value = '';
       setUnreviewedOnly(false);
@@ -1866,6 +1900,8 @@
     setFilterSelectValue('triage-filter', saved.triage);
     setFilterSelectValue('rule-filter', saved.rule_id);
     setFilterSelectValue('scanner-filter', saved.scanner);
+    setFilterSelectValue('issue-sort', saved.sort);
+    state.issueSort = saved.sort;
     const search = $('issue-search');
     if (search) search.value = saved.search;
   }
@@ -2162,7 +2198,7 @@
     if (button?.focus) button.focus({ preventScroll: true });
   }
   function visibleIssues() {
-    const filtered = reviewProgressIssues();
+    const filtered = sortIssuesByMode(reviewProgressIssues());
     return state.unreviewedOnly
       ? filtered.filter((issue) => reviewOf(issue) === 'unreviewed')
       : filtered;
@@ -2279,6 +2315,8 @@
     updateIssueGroupBulkButtons();
     const unreviewedOnly = $('unreviewed-only');
     if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
+    const sortSelect = $('issue-sort');
+    if (sortSelect) sortSelect.value = issueSortMode();
     updateIssueGroupSummary();
     if (!options.skipPersist) {
       saveIssueGroupState();
@@ -3210,6 +3248,12 @@
   });
   $('issue-group-mode').addEventListener('change', (event) => {
     state.issueGroupMode = issueGroupModeFromValue(event.target.value);
+    renderIssues();
+  });
+  $('issue-sort').addEventListener('change', (event) => {
+    state.issueSort = issueSortModeFromValue(event.target.value);
+    state.issueRenderLimit = ISSUE_PAGE_SIZE;
+    state.issuePageSignature = '';
     renderIssues();
   });
   document.addEventListener('keydown', handleIssueGroupShortcut);

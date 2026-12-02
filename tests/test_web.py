@@ -5180,9 +5180,10 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
           triage: elements['triage-filter'].value,
           rule_id: elements['rule-filter'].value,
           scanner: elements['scanner-filter'].value,
-          search: elements['issue-search'].value,
-          mode: state.issueGroupMode,
-          unreviewedOnly: state.unreviewedOnly
+              search: elements['issue-search'].value,
+              mode: state.issueGroupMode,
+              sort: state.issueSort,
+              unreviewedOnly: state.unreviewedOnly
         }
       };
     ''')
@@ -5190,13 +5191,13 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
         'saved': {
             'severity': 'high', 'review': 'unreviewed', 'triage': 'all',
             'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'token',
-            'mode': 'file', 'unreviewedOnly': True
+            'mode': 'file', 'sort': 'risk', 'unreviewedOnly': True
         },
         'oldAfter': None,
         'restored': {
             'severity': 'all', 'review': 'all', 'triage': 'all',
             'rule_id': 'all', 'scanner': 'all', 'search': '', 'mode': 'file',
-            'unreviewedOnly': False
+            'sort': 'risk', 'unreviewedOnly': False
         },
     }
 
@@ -5277,6 +5278,7 @@ def test_ui_filter_state_saved_on_render():
       state.exportingFilteredCsv = false;
       state.includeCollapsedGroupsInCsv = false;
       state.unreviewedOnly = true;
+      state.issueSort = 'file';
       document.getElementById('issue-search').value = 'needle';
       document.getElementById('review-filter').value = 'unreviewed';
       document.getElementById('triage-filter').value = 'all';
@@ -5288,7 +5290,7 @@ def test_ui_filter_state_saved_on_render():
     assert result == {
         'severity': 'low', 'review': 'unreviewed', 'triage': 'all',
         'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'needle',
-        'mode': 'rule', 'unreviewedOnly': True
+        'mode': 'rule', 'sort': 'file', 'unreviewedOnly': True
     }
 
 
@@ -6867,3 +6869,134 @@ def test_ui_issue_pagination_render_and_scroll():
             'scrollTop': 240, 'filteredCount': '60', 'progress': '已复核 0 / 总数 60',
         },
     }
+
+
+def test_ui_issue_sort_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, path, line, severityValue, review, rule) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue, category: 'other',
+        rule_id: rule, review, locations: [{path, line}]
+      });
+      const input = [
+        issue('a', 'src/z.py', '20', 'low', 'confirmed', 'r2'),
+        issue('b', 'src/a.py', '10', 'critical', 'unreviewed', 'r3'),
+        issue('c', 'src/m.py', '5', 'high', 'false_positive', 'r1')
+      ];
+      const ids = (mode) => sortIssuesByMode(input, mode).map((item) => item.id.slice(0, 1));
+      return {
+        parsed: [
+          issueSortModeFromValue('risk'), issueSortModeFromValue('file'),
+          issueSortModeFromValue('severity'), issueSortModeFromValue('review_status'),
+          issueSortModeFromValue('rule'), issueSortModeFromValue('invalid')
+        ],
+        risk: ids('risk'), file: ids('file'), severity: ids('severity'),
+        review: ids('review_status'), rule: ids('rule')
+      };
+    ''')
+    assert result == {
+        'parsed': ['risk', 'file', 'severity', 'review_status', 'rule', 'risk'],
+        'risk': ['a', 'b', 'c'],
+        'file': ['b', 'c', 'a'],
+        'severity': ['b', 'c', 'a'],
+        'review': ['b', 'a', 'c'],
+        'rule': ['c', 'a', 'b'],
+    }
+
+
+def test_ui_issue_sort_render_resets_pagination():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+        disabled: false, hidden: false, indeterminate: false,
+        items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll(selector) {
+          return selector === '[data-focus-key]'
+            ? this.items.filter((item) => item.dataset.focusKey)
+            : [];
+        },
+        contains(node) { return this.items.includes(node); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = Array.from({length: 60}, (_, index) => ({
+        id: String(index).repeat(32), title: `Finding ${index}`, severity: 'high',
+        category: 'other', review: 'unreviewed', rule_id: `r${String(59 - index).padStart(2, '0')}`,
+        locations: [{path: `src/f${String(59 - index).padStart(2, '0')}.py`, line: '11'}]
+      }));
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueSort = 'file';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 100;
+      state.issuePageSignature = 'stale';
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const list = document.getElementById('issues-list');
+      return {
+        rendered: list.children.length,
+        limit: state.issueRenderLimit,
+        signature: state.issuePageSignature,
+        expectedSignature: issuePageSignature(visibleIssues()),
+        firstVisibleId: visibleIssues()[0].id.slice(0, 2),
+        sortSelect: document.getElementById('issue-sort').value
+      };
+    ''')
+    assert result['rendered'] == 50
+    assert result['limit'] == 50
+    assert result['signature'] == result['expectedSignature']
+    assert result['firstVisibleId'] == '59'
+    assert result['sortSelect'] == 'file'
