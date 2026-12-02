@@ -5190,7 +5190,8 @@ def test_ui_filter_state_helper_save_load_restore_and_clear():
     assert result == {
         'saved': {
             'severity': 'high', 'review': 'unreviewed', 'triage': 'all',
-            'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'token',
+            'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
+            'search': '{"path":"token","title":""}',
             'mode': 'file', 'sort': 'risk', 'unreviewedOnly': True
         },
         'oldAfter': None,
@@ -5289,7 +5290,8 @@ def test_ui_filter_state_saved_on_render():
     ''')
     assert result == {
         'severity': 'low', 'review': 'unreviewed', 'triage': 'all',
-        'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'needle',
+        'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
+        'search': '{"path":"needle","title":""}',
         'mode': 'rule', 'sort': 'file', 'unreviewedOnly': True
     }
 
@@ -8210,4 +8212,81 @@ def test_ui_review_search_datalist_render_and_filter_state():
         'savedReview': 'false_positive',
         'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
+    }
+
+
+def test_ui_issue_title_search_helpers():
+    result = run_ui('''
+      const sampleIssues = [
+        {id: 'a'.repeat(32), title: 'Alpha token', rule_id: 'lg.rule.a',
+         severity: 'high', category: 'other', locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Beta finding', rule_id: 'lg.rule.b',
+         severity: 'high', category: 'other', locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      const ids = (filters) => filteredFindings(sampleIssues, {
+        severity: 'all', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all', ...filters
+      }).map((issue) => issue.id.slice(0, 1));
+      const encoded = encodeIssueSearch('src/a.py', 'lg.rule.a');
+      return {
+        encoded,
+        decoded: decodeIssueSearch(encoded),
+        legacy: decodeIssueSearch('src/a.py'),
+        both: ids({search: 'src/a.py', title_search: 'lg.rule.a'}),
+        titleOnly: ids({title_search: 'lg.rule.a'}),
+        pathOnly: ids({search: 'src/a.py'}),
+        empty: ids({search: '', title_search: ''})
+      };
+    ''')
+    assert result == {
+        'encoded': '{"path":"src/a.py","title":"lg.rule.a"}',
+        'decoded': {'path': 'src/a.py', 'title': 'lg.rule.a'},
+        'legacy': {'path': 'src/a.py', 'title': ''},
+        'both': ['a'], 'titleOnly': ['a'], 'pathOnly': ['a'], 'empty': ['a', 'b'],
+    }
+
+
+def test_ui_issue_title_search_render_and_persist():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {
+        'issue-search': {id: 'issue-search', value: 'src/a.py'},
+        'issue-title-search': {id: 'issue-title-search', value: 'lg.rule.a'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {id, value: 'all', options: []};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      state.ready = true;
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+      elements['issue-search'].value = '';
+      elements['issue-title-search'].value = '';
+      restoreIssueFilterState(saved);
+      return {
+        savedSearch: saved.search,
+        savedKeys: Object.keys(saved).sort(),
+        pathValue: elements['issue-search'].value,
+        titleValue: elements['issue-title-search'].value
+      };
+    ''')
+    assert result == {
+        'savedSearch': '{"path":"src/a.py","title":"lg.rule.a"}',
+        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'pathValue': 'src/a.py',
+        'titleValue': 'lg.rule.a',
     }

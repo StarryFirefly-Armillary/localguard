@@ -1850,8 +1850,12 @@
     const auditId = state.audit?.audit_id;
     if (!auditId || typeof localStorage === 'undefined') return;
     try {
+      const filters = issueFilters();
       localStorage.setItem(issueFilterStateKey(auditId), JSON.stringify({
-        ...issueFilters(), mode: issueGroupMode(), sort: issueSortMode(),
+        severity: filters.severity, review: filters.review, triage: filters.triage,
+        rule_id: filters.rule_id, scanner: filters.scanner,
+        search: combinedIssueSearchValue(),
+        mode: issueGroupMode(), sort: issueSortMode(),
         unreviewedOnly: state.unreviewedOnly === true
       }));
     } catch {
@@ -1891,8 +1895,7 @@
     setFilterSelectValue('scanner-filter', pending.scanner);
     setFilterSelectValue('issue-sort', pending.sort);
     state.issueSort = pending.sort;
-    const search = $('issue-search');
-    if (search) search.value = pending.search;
+    applyIssueSearchValue(pending.search);
     state.pendingFilterState = null;
   }
   function restoreIssueFilterState(saved) {
@@ -1905,8 +1908,7 @@
       setFilterSelectValue('scanner-filter', 'all');
       setFilterSelectValue('issue-sort', 'risk');
       state.issueSort = 'risk';
-      const search = $('issue-search');
-      if (search) search.value = '';
+      applyIssueSearchValue('');
       setUnreviewedOnly(false);
       return;
     }
@@ -1919,8 +1921,7 @@
     setFilterSelectValue('scanner-filter', saved.scanner);
     setFilterSelectValue('issue-sort', saved.sort);
     state.issueSort = saved.sort;
-    const search = $('issue-search');
-    if (search) search.value = saved.search;
+    applyIssueSearchValue(saved.search);
   }
   function groupIssuesBy(items, mode) {
     const groups = new Map();
@@ -2149,11 +2150,13 @@
 
   function filteredFindings(list, filters = {}) {
     const search = text(filters.search).trim().toLocaleLowerCase();
+    const titleSearch = text(filters.title_search).trim().toLocaleLowerCase();
     return (Array.isArray(list) ? list : []).filter((issue) => {
       if (!issue || typeof issue !== 'object') return false;
       const identity = issueIdentity(issue);
       const searchable = [issue.title, issue.id, issue.cwe, issue.category, identity.rule_id,
         ...locationsOf(issue).map((location) => location.path)].join(' ').toLocaleLowerCase();
+      const titleSearchable = [issue.title, identity.rule_id].join(' ').toLocaleLowerCase();
       return (filters.severity === undefined || filters.severity === 'all' || severity(issue) === filters.severity)
         && (filters.review === undefined || filters.review === 'all' || reviewOf(issue) === filters.review)
         && (filters.triage === undefined || filters.triage === 'all'
@@ -2162,10 +2165,39 @@
         && (filters.rule_id === undefined || filters.rule_id === 'all' || identity.rule_id === filters.rule_id)
         && (filters.scanner === undefined || filters.scanner === 'all'
             || identity.scanner === filters.scanner || identity.engine === filters.scanner)
-        && (!search || searchable.includes(search));
+        && (!search || searchable.includes(search))
+        && (!titleSearch || titleSearchable.includes(titleSearch));
     });
   }
 
+  function encodeIssueSearch(pathQuery, titleQuery) {
+    return JSON.stringify({ path: text(pathQuery, ''), title: text(titleQuery, '') });
+  }
+  function decodeIssueSearch(value) {
+    const raw = text(value, '');
+    if (!raw) return { path: '', title: '' };
+    if (raw.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw);
+        return { path: text(parsed?.path, ''), title: text(parsed?.title, '') };
+      } catch { /* fall through to legacy plain query */ }
+    }
+    return { path: raw, title: '' };
+  }
+  function cleanSearchInput(value) {
+    const cleaned = text(value, '');
+    return cleaned === 'all' ? '' : cleaned;
+  }
+  function combinedIssueSearchValue() {
+    return encodeIssueSearch(cleanSearchInput($('issue-search')?.value), cleanSearchInput($('issue-title-search')?.value));
+  }
+  function applyIssueSearchValue(value) {
+    const queries = decodeIssueSearch(value);
+    const pathInput = $('issue-search');
+    if (pathInput) pathInput.value = queries.path;
+    const titleInput = $('issue-title-search');
+    if (titleInput) titleInput.value = queries.title;
+  }
   function issueFilters() {
     return {
       severity: state.severity,
@@ -2173,7 +2205,8 @@
       triage: searchFilterValueFromInput('triage-filter', $('triage-filter')?.value),
       rule_id: ruleFilterValueFromInput($('rule-filter')?.value),
       scanner: searchFilterValueFromInput('scanner-filter', $('scanner-filter')?.value),
-      search: $('issue-search')?.value,
+      search: cleanSearchInput($('issue-search')?.value),
+      title_search: cleanSearchInput($('issue-title-search')?.value),
     };
   }
   function severityFilterCountIssues() {
@@ -3469,6 +3502,7 @@
   }
 
   $('issue-search').addEventListener('input', renderIssues);
+  $('issue-title-search').addEventListener('input', renderIssues);
   $('review-filter').addEventListener('input', (event) => {
     renderReviewFilterOptions(event.target.value);
     if (!text(event.target.value).trim()) renderIssues();
