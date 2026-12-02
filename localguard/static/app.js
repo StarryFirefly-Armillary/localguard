@@ -2011,6 +2011,40 @@
     const total = all.length;
     return { reviewed, total, percent: total ? Math.round(reviewed * 100 / total) : 0 };
   }
+  function issueSeverityReviewProgress() {
+    const all = issueReviewProgressItems();
+    return SEVERITY_ORDER.map((level) => {
+      const items = all.filter((issue) => severity(issue) === level);
+      const reviewed = items.filter((issue) => reviewOf(issue) !== 'unreviewed').length;
+      const total = items.length;
+      return {
+        severity: level, label: SEVERITIES[level], reviewed, total,
+        percent: total ? Math.round(reviewed * 100 / total) : 0
+      };
+    });
+  }
+  function renderSeverityReviewProgress() {
+    const root = $('severity-review-progress');
+    if (!root) return;
+    root.replaceChildren(...issueSeverityReviewProgress().map((item) => {
+      const row = node('div', 'severity-review-progress-row');
+      const label = node('span', 'severity-review-progress-label', `${item.label} ${item.reviewed}/${item.total}`);
+      const bar = node('progress', 'severity-review-progress-bar');
+      bar.max = 100;
+      bar.value = item.percent;
+      if (bar.setAttribute) {
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-label', `${item.label}复核进度`);
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', '100');
+        bar.setAttribute('aria-valuenow', String(item.percent));
+        bar.setAttribute('aria-valuetext', `${item.label} 已复核 ${item.reviewed} / 总数 ${item.total}，${item.percent}%`);
+      }
+      const percent = node('span', 'severity-review-progress-percent', `${item.percent}%`);
+      row.append(label, bar, percent);
+      return row;
+    }));
+  }
   function visibleIssues() {
     const filtered = reviewProgressIssues();
     return state.unreviewedOnly
@@ -2093,6 +2127,7 @@
       progressBar.setAttribute('aria-valuetext', `${reviewProgress.percent}%`);
     }
     $('issue-review-progress-percent').textContent = `${reviewProgress.percent}%`;
+    renderSeverityReviewProgress();
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     updateIssueBulkCopyButton(items.length);
     const exportQueueButton = $('export-queue-list');

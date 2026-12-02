@@ -5869,3 +5869,152 @@ def test_ui_unreviewed_only_filter_state_restore_and_clear():
         'auditB': {'state': False, 'checkbox': False},
         'cleared': {'state': False, 'checkbox': False, 'saved': False},
     }
+
+
+def test_ui_severity_review_progress_helper():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severityValue, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue, category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'critical', 'confirmed'), issue('b', 'critical', 'unreviewed'),
+        issue('c', 'high', 'unreviewed'), issue('d', 'medium', 'confirmed'),
+        issue('e', 'low', 'unreviewed'), issue('f', 'info', 'confirmed'),
+        issue('g', 'unknown', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      const all = issueSeverityReviewProgress();
+      state.unreviewedOnly = true;
+      const queue = issueSeverityReviewProgress();
+      state.unreviewedOnly = false;
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      const collapsed = issueSeverityReviewProgress();
+      return {all, queue, collapsed};
+    ''')
+    expected_all = [
+        {'severity': 'critical', 'label': '严重', 'reviewed': 1, 'total': 2, 'percent': 50},
+        {'severity': 'high', 'label': '高危', 'reviewed': 0, 'total': 1, 'percent': 0},
+        {'severity': 'medium', 'label': '中危', 'reviewed': 1, 'total': 1, 'percent': 100},
+        {'severity': 'low', 'label': '低危', 'reviewed': 0, 'total': 1, 'percent': 0},
+        {'severity': 'info', 'label': '提示', 'reviewed': 1, 'total': 1, 'percent': 100},
+        {'severity': 'unknown', 'label': '未分级', 'reviewed': 0, 'total': 1, 'percent': 0},
+    ]
+    expected_collapsed = [dict(row) for row in expected_all]
+    expected_collapsed[0] = {
+        'severity': 'critical', 'label': '严重', 'reviewed': 0, 'total': 1, 'percent': 0
+    }
+    assert result['all'] == expected_all
+    assert result['queue'] == expected_all
+    assert result['collapsed'] == expected_collapsed
+
+
+def test_ui_severity_review_progress_render():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll(selector) {
+          return selector === '[data-focus-key]'
+            ? this.items.filter((item) => item.dataset.focusKey)
+            : [];
+        },
+        contains(node) { return this.items.includes(node); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id, severityValue, review) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: severityValue, category: 'other',
+        review, locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src',
+        issues: [issue('a', 'critical', 'confirmed'), issue('b', 'high', 'unreviewed')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = true;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const root = document.getElementById('severity-review-progress');
+      const first = root.children[0];
+      const second = root.children[1];
+      return {
+        rowCount: root.children.length,
+        firstLabel: first.children[0].textContent,
+        firstValue: first.children[1].value,
+        firstRole: first.children[1].getAttribute('role'),
+        firstAriaLabel: first.children[1].getAttribute('aria-label'),
+        firstAriaText: first.children[1].getAttribute('aria-valuetext'),
+        firstPercent: first.children[2].textContent,
+        secondLabel: second.children[0].textContent,
+        secondValue: second.children[1].value
+      };
+    ''')
+    assert result == {
+        'rowCount': 6,
+        'firstLabel': '严重 1/1',
+        'firstValue': 100,
+        'firstRole': 'progressbar',
+        'firstAriaLabel': '严重复核进度',
+        'firstAriaText': '严重 已复核 1 / 总数 1，100%',
+        'firstPercent': '100%',
+        'secondLabel': '高危 0/1',
+        'secondValue': 0,
+    }
