@@ -9665,3 +9665,35 @@ def test_ui_group_summary_shortcut_respects_disabled_export():
         'empty': {'disabled': True, 'handled': False, 'prevented': False, 'downloads': 0},
         'active': {'disabled': True, 'handled': False, 'prevented': False, 'downloads': 0},
     }
+
+
+def test_ui_severity_badge_counts_ignore_unreviewed_only_toggle():
+    result = run_ui('''
+      globalThis.document = {
+        getElementById: (id) => ({value: id.includes('search') ? '' : 'all'})
+      };
+      const issue = (id, severity, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity, review, category: 'other'});
+      state.audit = {
+        audit_id: 'audit-1', status: 'completed',
+        issues: [
+          issue('a', 'high', 'unreviewed'),
+          issue('b', 'high', 'confirmed'),
+          issue('c', 'medium', 'false_positive'),
+          issue('d', 'low', 'unreviewed')
+        ]
+      };
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      const before = issueSeverityFilterCounts();
+      state.unreviewedOnly = true;
+      const after = issueSeverityFilterCounts();
+      const visible = visibleIssues().length;
+      return {before, after, visible};
+    ''')
+    expected = {
+        'critical': 0, 'high': 2, 'medium': 1, 'low': 1, 'info': 0, 'unknown': 0,
+    }
+    assert result == {'before': expected, 'after': expected, 'visible': 2}
