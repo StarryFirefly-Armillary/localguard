@@ -2597,6 +2597,11 @@
     return button;
   }
 
+  function issueQuickReviewDisabled(issue, decision) {
+    const issueId = text(issue?.id);
+    return !state.ready || !issueId || isActive() || state.batchReviewing
+      || state.reviewPending.has(issueId) || reviewOf(issue) === decision;
+  }
   function issueCard(issue, positionLabel = '') {
     const id = text(issue.id);
     const level = severity(issue);
@@ -2646,6 +2651,19 @@
       top.append(fb);
     }
     if (typeof issue.confidence === 'number' && Number.isFinite(issue.confidence)) top.append(node('span', 'issue-confidence', `置信度 ${Math.round(Math.max(0, Math.min(1, issue.confidence)) * 100)}%`));
+    const quickReview = node('div', 'issue-quick-review');
+    [['confirmed', '确认'], ['false_positive', '误报']].forEach(([decision, label]) => {
+      const button = node('button', 'button text-button issue-quick-review-button', label);
+      button.type = 'button';
+      button.disabled = issueQuickReviewDisabled(issue, decision);
+      button.setAttribute('aria-label', `${label}：${text(issue.title, id)}`);
+      button.dataset.focusKey = `quick-review:${id}:${decision}`;
+      button.dataset.issueId = id;
+      button.dataset.decision = decision;
+      button.addEventListener('click', () => reviewIssue(id, decision));
+      quickReview.append(button);
+    });
+    top.append(quickReview);
     if (positionLabel) {
       const position = node('span', 'issue-position muted', positionLabel);
       position.setAttribute('aria-label', `问题序号 ${positionLabel}`);

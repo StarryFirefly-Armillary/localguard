@@ -7746,3 +7746,139 @@ def test_ui_rule_search_datalist_render_and_filter_state():
         'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
         'cleared': 'all',
     }
+
+
+def test_ui_issue_quick_review_helper():
+    result = run_ui('''
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.ready = true;
+      state.batchReviewing = false;
+      state.reviewPending = new Set();
+      state.reviews = new Map();
+      const issue = {id: 'a'.repeat(32), review: 'unreviewed'};
+      const initial = {
+        confirmed: issueQuickReviewDisabled(issue, 'confirmed'),
+        falsePositive: issueQuickReviewDisabled(issue, 'false_positive')
+      };
+      state.reviews.set(issue.id, 'confirmed');
+      const alreadyConfirmed = {
+        confirmed: issueQuickReviewDisabled(issue, 'confirmed'),
+        falsePositive: issueQuickReviewDisabled(issue, 'false_positive')
+      };
+      state.reviews.clear();
+      state.batchReviewing = true;
+      const batching = issueQuickReviewDisabled(issue, 'confirmed');
+      state.batchReviewing = false;
+      state.audit.status = 'running';
+      const active = issueQuickReviewDisabled(issue, 'confirmed');
+      state.audit.status = 'completed';
+      state.reviewPending.add(issue.id);
+      const pending = issueQuickReviewDisabled(issue, 'confirmed');
+      return {initial, alreadyConfirmed, batching, active, pending};
+    ''')
+    assert result == {
+        'initial': {'confirmed': False, 'falsePositive': False},
+        'alreadyConfirmed': {'confirmed': True, 'falsePositive': False},
+        'batching': True, 'active': True, 'pending': True,
+    }
+
+
+def test_ui_issue_quick_review_render_and_click():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', category: 'other',
+        review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]};
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: [issue]};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const card = document.getElementById('issues-list').children[0];
+      const quick = card.children[0].children.find((child) => String(child.className).includes('issue-quick-review'));
+      const buttons = quick.children;
+      const byDecision = (decision) => buttons.find((button) => button.dataset.decision === decision);
+      const initial = {
+        labels: buttons.map((button) => button.textContent),
+        confirmDisabled: byDecision('confirmed').disabled,
+        falseDisabled: byDecision('false_positive').disabled,
+        confirmAria: byDecision('confirmed').getAttribute('aria-label')
+      };
+      const calls = [];
+      reviewIssue = (issueId, decision) => { calls.push([issueId, decision]); };
+      byDecision('confirmed').listeners.click();
+      byDecision('false_positive').listeners.click();
+      state.reviews.set(id, 'confirmed');
+      renderIssues();
+      const updatedCard = document.getElementById('issues-list').children[0];
+      const updatedQuick = updatedCard.children[0].children.find((child) => String(child.className).includes('issue-quick-review'));
+      const updated = updatedQuick.children.map((button) => button.disabled);
+      return {initial, calls, updated};
+    ''')
+    assert result == {
+        'initial': {
+            'labels': ['确认', '误报'],
+            'confirmDisabled': False,
+            'falseDisabled': False,
+            'confirmAria': '确认：Finding a',
+        },
+        'calls': [[ 'a' * 32, 'confirmed'], ['a' * 32, 'false_positive']],
+        'updated': [True, False],
+    }
