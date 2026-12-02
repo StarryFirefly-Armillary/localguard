@@ -274,6 +274,7 @@
     $('export-group-summary').disabled = exportGroupSummaryDisabled();
     $('export-queue-list').disabled = exportQueueListDisabled();
     $('export-severity-progress').disabled = exportSeverityProgressDisabled();
+    $('export-review-notes').disabled = exportReviewNotesDisabled();
     $('include-collapsed-groups').checked = state.includeCollapsedGroupsInCsv === true;
     $('include-collapsed-groups').disabled = groupSummaryExportModeDisabled();
     $('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
@@ -2102,6 +2103,41 @@
     announce('严重度复核进度 CSV 已交给浏览器下载。');
     if (button?.focus) button.focus({ preventScroll: true });
   }
+  function reviewNotesCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-review-notes.csv`;
+  }
+  function reviewNotesCsvRows(items = visibleIssues()) {
+    const rows = [['issue_id', 'rule_id', 'path', 'line', 'severity', 'review_status', 'note']];
+    items.forEach((issue) => {
+      const identity = issueIdentity(issue);
+      const location = firstValidIssueLocation(issue) || {};
+      rows.push([
+        issue.id, identity.rule_id, location.path, location.line,
+        severity(issue), reviewOf(issue), reviewNoteOf(issue)
+      ]);
+    });
+    return rows;
+  }
+  function reviewNotesCsv() {
+    return '\ufeff' + reviewNotesCsvRows().map(csvLine).join('');
+  }
+  function exportReviewNotesDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive() || !issues().length;
+  }
+  function downloadReviewNotesCsv(button) {
+    if (exportReviewNotesDisabled()) return;
+    const blob = new Blob([reviewNotesCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = reviewNotesCsvFilename(state.audit.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('复核备注 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function visibleIssues() {
     const filtered = reviewProgressIssues();
     return state.unreviewedOnly
@@ -2191,6 +2227,8 @@
     if (exportQueueButton) exportQueueButton.disabled = exportQueueListDisabled();
     const exportSeverityProgressButton = $('export-severity-progress');
     if (exportSeverityProgressButton) exportSeverityProgressButton.disabled = exportSeverityProgressDisabled();
+    const exportReviewNotesButton = $('export-review-notes');
+    if (exportReviewNotesButton) exportReviewNotesButton.disabled = exportReviewNotesDisabled();
     updateIssueGroupBulkButtons();
     const unreviewedOnly = $('unreviewed-only');
     if (unreviewedOnly) unreviewedOnly.checked = state.unreviewedOnly;
@@ -3260,6 +3298,7 @@
   $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
+  $('export-review-notes').addEventListener('click', (event) => downloadReviewNotesCsv(event.currentTarget));
   $('include-collapsed-groups').addEventListener('change', (event) => {
     state.includeCollapsedGroupsInCsv = event.target.checked;
     updateControls();

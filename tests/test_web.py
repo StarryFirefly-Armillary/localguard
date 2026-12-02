@@ -6469,3 +6469,126 @@ def test_ui_group_select_all_checkbox_render_and_collapse():
         'cleared': {'ids': [], 'checked': False, 'count': '0'},
         'collapsed': {'count': 3, 'ids': []},
     }
+
+
+def test_ui_review_notes_csv_helper_and_disabled_state():
+    result = run_ui('''
+      const elements = {
+        'issue-search': {value: ''}, 'review-filter': {value: 'all'},
+        'triage-filter': {value: 'all'}, 'rule-filter': {value: 'all'},
+        'scanner-filter': {value: 'all'}
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {value: 'all'};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      const issue = (id, review, note) => ({
+        id: id.repeat(32), title: `Finding ${id}`, severity: 'high', category: 'other',
+        rule_id: `lg.rule.${id}`, scanner: 'semgrep', review, review_note: note,
+        locations: [{path: `src/${id}.py`, line: '11'}]
+      });
+      state.audit = {audit_id: 'audit/1', status: 'completed', issues: [
+        issue('a', 'confirmed', '=legacy,note'), issue('b', 'unreviewed', 'plain note')
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.reviewNotes = new Map([['a'.repeat(32), '=cmd,note']]);
+      state.ready = true;
+      const allRows = reviewNotesCsvRows();
+      state.unreviewedOnly = true;
+      const queueRows = reviewNotesCsvRows();
+      const readyDisabled = exportReviewNotesDisabled();
+      state.ready = false;
+      const notReadyDisabled = exportReviewNotesDisabled();
+      state.ready = true;
+      state.audit.issues = [];
+      const emptyDisabled = exportReviewNotesDisabled();
+      return {
+        allRows, queueRows, readyDisabled, notReadyDisabled, emptyDisabled,
+        filename: reviewNotesCsvFilename('audit/1')
+      };
+    ''')
+    assert result['allRows'] == [
+        ['issue_id', 'rule_id', 'path', 'line', 'severity', 'review_status', 'note'],
+        ['a' * 32, 'lg.rule.a', 'src/a.py', '11', 'high', 'confirmed', '=cmd,note'],
+        ['b' * 32, 'lg.rule.b', 'src/b.py', '11', 'high', 'unreviewed', 'plain note'],
+    ]
+    assert result['queueRows'] == [
+        ['issue_id', 'rule_id', 'path', 'line', 'severity', 'review_status', 'note'],
+        ['b' * 32, 'lg.rule.b', 'src/b.py', '11', 'high', 'unreviewed', 'plain note'],
+    ]
+    assert result['filename'] == 'localguard-audit_1-review-notes.csv'
+    assert result['readyDisabled'] is False
+    assert result['notReadyDisabled'] is True
+    assert result['emptyDisabled'] is True
+
+
+def test_ui_review_notes_csv_download_and_focus_restore():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: 'all', hidden: false, dataset: {}, attrs: {},
+        href: '', download: '', clicked: false, removed: false, focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        click() { this.clicked = true; },
+        remove() { this.removed = true; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const blobs = [];
+      globalThis.Blob = function Blob(parts, options) {
+        blobs.push({content: parts[0], type: options.type});
+      };
+      globalThis.URL = {createObjectURL: () => 'blob:notes', revokeObjectURL: () => {}};
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         rule_id: 'lg.rule.a', scanner: 'semgrep', review: 'confirmed',
+         review_note: '=cmd,note', locations: [{path: 'src/a.py', line: '11'}]}
+      ]};
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.ready = true;
+      const button = makeElement('button');
+      downloadReviewNotesCsv(button);
+      return {
+        content: blobs[0]?.content,
+        type: blobs[0]?.type,
+        download: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focused: button.focused,
+        activeElement: document.activeElement === button
+      };
+    })();
+    ''')
+    assert result['content'] == (
+        '\ufeffissue_id,rule_id,path,line,severity,review_status,note\r\n'
+        + 'a' * 32 + ',lg.rule.a,src/a.py,11,high,confirmed,"\'=cmd,note"\r\n'
+    )
+    assert result['type'] == 'text/csv;charset=utf-8'
+    assert result['download'] == 'localguard-audit-1-review-notes.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['focused'] is True
+    assert result['activeElement'] is True
