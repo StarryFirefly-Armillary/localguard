@@ -29,7 +29,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
-    ruleFilterLabels: new Map(),
+    ruleFilterLabels: new Map(), scannerFilterLabels: new Map(),
     issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
@@ -1858,10 +1858,11 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const isSearchInput = id === 'rule-filter' && (tag === 'input' || Boolean(control.getAttribute?.('list')));
+    const searchable = id === 'rule-filter' || id === 'scanner-filter';
+    const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
-    if (id === 'rule-filter' && !isSelect) {
-      control.value = value === 'all' || !value ? '' : ruleFilterLabelFor(value);
+    if (searchable && !isSelect) {
+      control.value = value === 'all' || !value ? '' : searchFilterLabelFor(id, value);
       return;
     }
     const valid = [...(control.options || [])].some((option) => option.value === value);
@@ -2074,44 +2075,60 @@
     const rules = new Set();
     const ruleLabels = {};
     const scanners = new Set();
+    const scannerLabels = {};
     (Array.isArray(list) ? list : []).filter((issue) => issue && typeof issue === 'object').forEach((issue) => {
       const identity = issueIdentity(issue);
       const ruleId = identity.rule_id;
       rules.add(ruleId);
-      const name = ruleNameOf(issue);
-      if (name && !ruleLabels[ruleId]) ruleLabels[ruleId] = name;
+      const ruleName = ruleNameOf(issue);
+      if (ruleName && !ruleLabels[ruleId]) ruleLabels[ruleId] = ruleName;
       scanners.add(identity.scanner);
       scanners.add(identity.engine);
+      const scannerName = text(issue?.scanner_name || issue?.engine_name || issue?.scanner?.name || issue?.engine?.name, '');
+      const engineName = identity.scanner !== identity.engine && identity.engine !== 'N/A' ? identity.engine : '';
+      const label = scannerName || engineName;
+      if (label && !scannerLabels[identity.scanner]) scannerLabels[identity.scanner] = label;
     });
     return {
       rule_ids: [...rules].sort((a, b) => a.localeCompare(b, 'zh-CN')),
       rule_labels: ruleLabels,
       scanners: [...scanners].sort((a, b) => a.localeCompare(b, 'zh-CN')),
+      scanner_labels: scannerLabels,
     };
   }
-  function ruleFilterLabelFor(ruleId) {
-    const id = text(ruleId, '');
-    const name = state.ruleFilterLabels?.get(id);
+  function searchFilterLabels(controlId) {
+    return controlId === 'scanner-filter' ? state.scannerFilterLabels : state.ruleFilterLabels;
+  }
+  function searchFilterLabelFor(controlId, value) {
+    const id = text(value, '');
+    const name = searchFilterLabels(controlId)?.get(id);
     return name ? `${id} · ${name}` : id;
   }
-  function ruleFilterValueFromInput(value) {
+  function searchFilterValueFromInput(controlId, value) {
     const raw = text(value, '').trim();
     if (!raw || raw === 'all') return 'all';
-    if (state.ruleFilterLabels) {
-      for (const [id] of state.ruleFilterLabels) {
-        if (raw === id || raw === ruleFilterLabelFor(id)) return id;
+    const labels = searchFilterLabels(controlId);
+    if (labels) {
+      for (const [id] of labels) {
+        if (raw === id || raw === searchFilterLabelFor(controlId, id)) return id;
       }
     }
     return raw.split(' · ')[0].trim() || 'all';
   }
-  function renderRuleFilterOptions(query = '') {
-    const list = $('rule-filter-options');
+  function renderSearchFilterOptions(controlId, query = '') {
+    const list = $(`${controlId}-options`);
     if (!list) return;
     const needle = text(query, '').trim().toLocaleLowerCase();
     [...(list.options || [])].forEach((option) => {
       option.hidden = !text(option.value, '').toLocaleLowerCase().includes(needle);
     });
   }
+  function ruleFilterLabelFor(value) { return searchFilterLabelFor('rule-filter', value); }
+  function ruleFilterValueFromInput(value) { return searchFilterValueFromInput('rule-filter', value); }
+  function renderRuleFilterOptions(query = '') { renderSearchFilterOptions('rule-filter', query); }
+  function scannerFilterLabelFor(value) { return searchFilterLabelFor('scanner-filter', value); }
+  function scannerFilterValueFromInput(value) { return searchFilterValueFromInput('scanner-filter', value); }
+  function renderScannerFilterOptions(query = '') { renderSearchFilterOptions('scanner-filter', query); }
 
   function filteredFindings(list, filters = {}) {
     const search = text(filters.search).trim().toLocaleLowerCase();
@@ -2138,7 +2155,7 @@
       review: $('review-filter')?.value,
       triage: $('triage-filter')?.value,
       rule_id: ruleFilterValueFromInput($('rule-filter')?.value),
-      scanner: $('scanner-filter')?.value,
+      scanner: searchFilterValueFromInput('scanner-filter', $('scanner-filter')?.value),
       search: $('issue-search')?.value,
     };
   }
@@ -2328,22 +2345,24 @@
     const control = $(id);
     if (!control) return;
     const tag = String(control.tagName || control.tag || '').toLowerCase();
-    const isSearchInput = id === 'rule-filter' && (tag === 'input' || Boolean(control.getAttribute?.('list')));
+    const searchable = id === 'rule-filter' || id === 'scanner-filter';
+    const isSearchInput = searchable && (tag === 'input' || Boolean(control.getAttribute?.('list')));
     const isSelect = !isSearchInput;
-    const current = isSelect ? (control.value || 'all') : ruleFilterValueFromInput(control.value);
+    const current = isSelect ? (control.value || 'all') : searchFilterValueFromInput(id, control.value);
     if (!isSelect) {
       const list = $(control.getAttribute?.('list'));
       if (!list) return;
       const options = values.map((value) => {
-        const option = node('option', '', ruleFilterLabelFor(value));
-        option.value = ruleFilterLabelFor(value);
-        option.dataset.ruleId = value;
-        if (option.setAttribute) option.setAttribute('data-rule-id', value);
+        const label = searchFilterLabelFor(id, value);
+        const option = node('option', '', label);
+        option.value = label;
+        option.dataset.filterValue = value;
+        if (option.setAttribute) option.setAttribute('data-filter-value', value);
         return option;
       });
       list.replaceChildren(...options);
-      control.value = values.includes(current) ? ruleFilterLabelFor(current) : '';
-      renderRuleFilterOptions(control.value);
+      control.value = values.includes(current) ? searchFilterLabelFor(id, current) : '';
+      renderSearchFilterOptions(id, control.value);
       return;
     }
     const options = [node('option', '', allLabel)];
@@ -2360,6 +2379,7 @@
   function populateFindingFilters(all) {
     const options = findingsFilterOptions(all);
     state.ruleFilterLabels = new Map(Object.entries(options.rule_labels || {}));
+    state.scannerFilterLabels = new Map(Object.entries(options.scanner_labels || {}));
     fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
     fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
     applyPendingFilterState();
@@ -3441,6 +3461,10 @@
     if (!text(event.target.value).trim()) renderIssues();
   });
   $('rule-filter').addEventListener('change', renderIssues);
+  $('scanner-filter').addEventListener('input', (event) => {
+    renderScannerFilterOptions(event.target.value);
+    if (!text(event.target.value).trim()) renderIssues();
+  });
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
   $('load-more-issues').addEventListener('click', loadMoreIssues);

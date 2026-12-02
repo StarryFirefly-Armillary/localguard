@@ -7669,6 +7669,7 @@ def test_ui_rule_search_helpers():
         'rule_ids': ['lg.rule.a', 'lg.rule.b', 'lg.rule.c'],
         'rule_labels': {'lg.rule.a': '弱加密', 'lg.rule.b': 'Hardcoded credential'},
         'scanners': ['gitleaks', 'N/A', 'semgrep'],
+        'scanner_labels': {},
     }
     assert result['values'] == {
         'labelA': 'lg.rule.a · 弱加密', 'labelC': 'lg.rule.c',
@@ -7881,4 +7882,119 @@ def test_ui_issue_quick_review_render_and_click():
         },
         'calls': [[ 'a' * 32, 'confirmed'], ['a' * 32, 'false_positive']],
         'updated': [True, False],
+    }
+
+
+def test_ui_scanner_search_helpers():
+    result = run_ui('''
+      const options = findingsFilterOptions([
+        {id: 'a'.repeat(32), rule_id: 'lg.rule.a', scanner: 'semgrep', engine: 'semgrep-cli'},
+        {id: 'b'.repeat(32), rule_id: 'lg.rule.b', scanner: 'gitleaks', engine: 'gitleaks'}
+      ]);
+      state.scannerFilterLabels = new Map(Object.entries(options.scanner_labels));
+      const values = {
+        label: scannerFilterLabelFor('semgrep'),
+        plain: scannerFilterLabelFor('gitleaks'),
+        fromLabel: scannerFilterValueFromInput('semgrep · semgrep-cli'),
+        fromId: scannerFilterValueFromInput('gitleaks'),
+        empty: scannerFilterValueFromInput(''),
+        raw: scannerFilterValueFromInput('custom.scanner')
+      };
+      const list = {
+        options: [
+          {value: 'semgrep · semgrep-cli', hidden: false},
+          {value: 'gitleaks', hidden: false}
+        ]
+      };
+      globalThis.document = {getElementById: (id) => id === 'scanner-filter-options' ? list : null};
+      renderScannerFilterOptions('gitleaks');
+      const gitleaks = list.options.map((option) => option.hidden);
+      renderScannerFilterOptions('');
+      const emptyQuery = list.options.map((option) => option.hidden);
+      return {options, values, gitleaks, emptyQuery};
+    ''')
+    assert result['options'] == {
+        'rule_ids': ['lg.rule.a', 'lg.rule.b'],
+        'rule_labels': {},
+        'scanners': ['gitleaks', 'semgrep', 'semgrep-cli'],
+        'scanner_labels': {'semgrep': 'semgrep-cli'},
+    }
+    assert result['values'] == {
+        'label': 'semgrep · semgrep-cli', 'plain': 'gitleaks',
+        'fromLabel': 'semgrep', 'fromId': 'gitleaks',
+        'empty': 'all', 'raw': 'custom.scanner',
+    }
+    assert result['gitleaks'] == [True, False]
+    assert result['emptyQuery'] == [False, False]
+
+
+def test_ui_scanner_search_datalist_render_and_filter_state():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id === 'scanner-filter' ? 'INPUT' : '');
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const scannerInput = document.getElementById('scanner-filter');
+      scannerInput.setAttribute('list', 'scanner-filter-options');
+      const all = [
+        {id: 'a'.repeat(32), rule_id: 'lg.rule.a', scanner: 'semgrep', engine: 'semgrep-cli'},
+        {id: 'b'.repeat(32), rule_id: 'lg.rule.b', scanner: 'gitleaks', engine: 'gitleaks'}
+      ];
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: all};
+      state.severity = 'all';
+      state.ready = true;
+      populateFindingFilters(all);
+      const list = document.getElementById('scanner-filter-options');
+      const initial = {
+        inputValue: scannerInput.value,
+        options: list.children.map((option) => option.value)
+      };
+      scannerInput.value = 'semgrep · semgrep-cli';
+      const selectedScanner = issueFilters().scanner;
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+      scannerInput.value = '';
+      const cleared = issueFilters().scanner;
+      return {
+        initial, selectedScanner, savedScanner: saved.scanner,
+        savedKeys: Object.keys(saved).sort(), cleared
+      };
+    ''')
+    assert result == {
+        'initial': {
+            'inputValue': '',
+            'options': ['gitleaks', 'semgrep · semgrep-cli', 'semgrep-cli'],
+        },
+        'selectedScanner': 'semgrep',
+        'savedScanner': 'semgrep',
+        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'cleared': 'all',
     }
