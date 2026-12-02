@@ -1996,6 +1996,27 @@
     const visible = new Set(state.visibleIssueIds || []);
     return [...state.selectedIssues].filter((id) => visible.has(id));
   }
+  function renderBatchSelectionBar() {
+    const bar = $('batch-selection-bar');
+    const count = selectedVisibleIssueIds().length;
+    if (bar) bar.hidden = count === 0;
+    const countLabel = $('batch-selection-count');
+    if (countLabel) countLabel.textContent = `已选 ${count} 项`;
+    const ready = state.ready && !isActive() && !state.batchReviewing && count > 0;
+    ['batch-confirm-selected', 'batch-false-positive-selected', 'clear-issue-selection'].forEach((id) => {
+      const button = $(id);
+      if (button) button.disabled = !ready;
+    });
+  }
+  function batchSelectedReview(decision) {
+    if (!selectedVisibleIssueIds().length) return;
+    showBatchConfirm(decision);
+  }
+  function clearIssueSelection() {
+    state.selectedIssues.clear();
+    renderIssues();
+    announce('已取消选择。');
+  }
   function setAllIssueGroupsCollapsed(collapsed) {
     const mode = issueGroupMode();
     if (mode === 'flat') return;
@@ -2341,6 +2362,7 @@
     $('issue-review-progress-percent').textContent = `${reviewProgress.percent}%`;
     renderSeverityReviewProgress();
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
+    renderBatchSelectionBar();
     updateIssueBulkCopyButton(items.length);
     const exportQueueButton = $('export-queue-list');
     if (exportQueueButton) exportQueueButton.disabled = exportQueueListDisabled();
@@ -3362,6 +3384,9 @@
   });
   $('batch-confirm').addEventListener('click', () => showBatchConfirm('confirmed'));
   $('batch-false-positive').addEventListener('click', () => showBatchConfirm('false_positive'));
+  $('batch-confirm-selected').addEventListener('click', () => batchSelectedReview('confirmed'));
+  $('batch-false-positive-selected').addEventListener('click', () => batchSelectedReview('false_positive'));
+  $('clear-issue-selection').addEventListener('click', clearIssueSelection);
   $('batch-note').addEventListener('input', (event) => { state.batchNote = event.target.value; });
   $('batch-confirm-yes').addEventListener('click', executeBatchReview);
   $('batch-confirm-no').addEventListener('click', hideBatchConfirm);

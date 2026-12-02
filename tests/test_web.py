@@ -7222,3 +7222,150 @@ def test_ui_issue_group_severity_distribution_render_when_collapsed():
         'label': 'src/a.py · 7 条 · 严重 2 · 高危 1 · 低危 3 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/7',
         'childCount': 3,
     }
+
+
+def test_ui_batch_selection_bar_markup():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    assert '<div id="batch-selection-bar" class="batch-selection-bar" role="status" aria-live="polite" hidden>' in html
+    assert 'id="batch-confirm-selected"' in html
+    assert 'id="batch-false-positive-selected"' in html
+    assert 'id="clear-issue-selection"' in html
+
+
+def test_ui_batch_selection_bar_helper():
+    result = run_ui('''
+      const elements = {};
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {id, value: '', hidden: true, textContent: '', disabled: false};
+          return elements[id];
+        },
+        createElement: () => ({value: '', dataset: {}, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}}),
+        querySelectorAll: () => []
+      };
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.visibleIssueIds = ['a', 'b'];
+      state.selectedIssues = new Set(['a', 'stale']);
+      state.ready = true;
+      state.batchReviewing = false;
+      renderBatchSelectionBar();
+      const visible = {
+        hidden: document.getElementById('batch-selection-bar').hidden,
+        count: document.getElementById('batch-selection-count').textContent,
+        confirmDisabled: document.getElementById('batch-confirm-selected').disabled,
+        falseDisabled: document.getElementById('batch-false-positive-selected').disabled,
+        clearDisabled: document.getElementById('clear-issue-selection').disabled
+      };
+      let decision = '';
+      let rendered = 0;
+      let announcement = '';
+      showBatchConfirm = (value) => { decision = value; };
+      renderIssues = () => { rendered += 1; };
+      announce = (message) => { announcement = message; };
+      batchSelectedReview('false_positive');
+      clearIssueSelection();
+      return {
+        visible, decision, rendered, announcement,
+        selected: [...state.selectedIssues]
+      };
+    ''')
+    assert result == {
+        'visible': {
+            'hidden': False, 'count': '已选 1 项', 'confirmDisabled': False,
+            'falseDisabled': False, 'clearDisabled': False,
+        },
+        'decision': 'false_positive', 'rendered': 1,
+        'announcement': '已取消选择。', 'selected': [],
+    }
+
+
+def test_ui_batch_selection_bar_render_and_clear():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const sampleIssues = [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', category: 'other',
+         review: 'unreviewed', locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'low', category: 'other',
+         review: 'unreviewed', locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set([sampleIssues[0].id, sampleIssues[1].id]);
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      announce = () => {};
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const bar = document.getElementById('batch-selection-bar');
+      const initial = {
+        hidden: bar.hidden,
+        count: document.getElementById('batch-selection-count').textContent,
+        confirmDisabled: document.getElementById('batch-confirm-selected').disabled
+      };
+      clearIssueSelection();
+      const cleared = {
+        hidden: document.getElementById('batch-selection-bar').hidden,
+        count: document.getElementById('batch-selection-count').textContent,
+        selected: [...state.selectedIssues]
+      };
+      return {initial, cleared};
+    ''')
+    assert result == {
+        'initial': {'hidden': False, 'count': '已选 2 项', 'confirmDisabled': False},
+        'cleared': {'hidden': True, 'count': '已选 0 项', 'selected': []},
+    }
