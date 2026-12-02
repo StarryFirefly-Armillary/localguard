@@ -1297,6 +1297,7 @@ def test_ui_poll_audit_refreshes_summary_after_multipage_completion():
       };
       renderAudit = () => {};
       renderSeverityFilterCounts = () => {};
+      updateIssueGroupBulkButtons = () => {};
       alertIn = () => {};
       announce = () => {};
       loadReviewSummary = () => {
@@ -9234,6 +9235,7 @@ def test_ui_severity_badges_refresh_after_poll_audit():
       loadAuditReviewHistory = () => {};
       const renders = [];
       renderSeverityFilterCounts = () => { renders.push(state.audit.issues.length); };
+      updateIssueGroupBulkButtons = () => {};
       await pollAudit(0);
       return {renders, count: state.audit.issues.length, seq: state.severityCountsSeq};
     })();
@@ -9266,6 +9268,7 @@ def test_ui_severity_badges_poll_audit_ignores_stale_response():
       loadAuditReviewHistory = () => {};
       const renders = [];
       renderSeverityFilterCounts = () => { renders.push(state.audit.issues.length); };
+      updateIssueGroupBulkButtons = () => {};
       const oldPoll = pollAudit(0);
       const newPoll = pollAudit(0);
       await newPoll;
@@ -9339,3 +9342,75 @@ def test_ui_group_summary_text_csv_filename_sanitizes_audit_id():
 def test_ui_group_summary_text_csv_filename_call_is_explicit():
     app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
     assert 'groupSummaryTextCsvFilename(state.audit?.audit_id)' in app_js
+
+
+def test_ui_group_badge_refresh_after_poll_audit():
+    result = run_ui('''return (async () => {
+      globalThis.document = {getElementById: (id) => ({value: id.includes('search') ? '' : 'all'})};
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.severity = 'all';
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      const issue = (id, path) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        category: 'other', review: 'unreviewed', locations: [{path, line: '11'}]});
+      tool = async () => ({audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('a', 'src/a.py'), issue('b', 'src/a.py')]});
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      const bulkUpdates = [];
+      updateIssueGroupBulkButtons = (groups) => { bulkUpdates.push(groups.map((group) => group.name)); };
+      await pollAudit(0);
+      return {bulkUpdates, count: state.audit.issues.length, seq: state.severityCountsSeq};
+    })();
+    ''')
+    assert result == {'bulkUpdates': [['src/a.py']], 'count': 2, 'seq': 1}
+
+
+def test_ui_group_badge_poll_audit_ignores_stale_response():
+    result = run_ui('''return (async () => {
+      globalThis.document = {getElementById: (id) => ({value: id.includes('search') ? '' : 'all'})};
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.severity = 'all';
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      const issue = (id, path) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        category: 'other', review: 'unreviewed', locations: [{path, line: '11'}]});
+      let resolveOld;
+      const oldPromise = new Promise((resolve) => { resolveOld = resolve; });
+      let calls = 0;
+      tool = async () => {
+        calls += 1;
+        if (calls === 1) return oldPromise;
+        return {audit_id: 'audit-1', status: 'completed', progress: 100,
+          issues: [issue('a', 'src/a.py')]};
+      };
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      const bulkUpdates = [];
+      updateIssueGroupBulkButtons = (groups) => { bulkUpdates.push(groups.map((group) => group.name)); };
+      const oldPoll = pollAudit(0);
+      const newPoll = pollAudit(0);
+      await newPoll;
+      resolveOld({audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('b', 'src/b.py')]});
+      await oldPoll;
+      return {bulkUpdates, count: state.audit.issues.length, seq: state.severityCountsSeq};
+    })();
+    ''')
+    assert result == {'bulkUpdates': [['src/a.py']], 'count': 1, 'seq': 2}

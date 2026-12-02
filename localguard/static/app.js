@@ -1006,7 +1006,11 @@
       state.audit = { ...state.audit, ...data, audit_id: auditId };
       alertIn('poll-alert', '');
       renderAudit();
-      if (severitySeq === state.severityCountsSeq) renderSeverityFilterCounts();
+      if (severitySeq === state.severityCountsSeq) {
+        renderSeverityFilterCounts();
+        const groupMode = issueGroupMode();
+        updateIssueGroupBulkButtons(groupMode === 'flat' ? [] : groupIssuesBy(visibleIssues(), groupMode));
+      }
       if (TERMINAL.has(String(state.audit.status).toLowerCase())) {
         loadReviewSummary();
         loadAuditReviewHistory();
