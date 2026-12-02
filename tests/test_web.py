@@ -7634,3 +7634,115 @@ def test_ui_issue_position_label_render_grouped_flat_and_paged():
         'flat': ['#1 of 3', '#2 of 3', '#3 of 3'],
         'paged': {'first': '#1 of 60', 'fiftyFirst': '#51 of 60', 'last': '#60 of 60'},
     }
+
+
+def test_ui_rule_search_helpers():
+    result = run_ui('''
+      const options = findingsFilterOptions([
+        {id: 'a'.repeat(32), rule_id: 'lg.rule.a', rule_name: '弱加密', scanner: 'semgrep'},
+        {id: 'b'.repeat(32), rule_id: 'lg.rule.b', rule_title: 'Hardcoded credential', scanner: 'gitleaks'},
+        {id: 'c'.repeat(32), rule_id: 'lg.rule.c', scanner: 'semgrep'}
+      ]);
+      state.ruleFilterLabels = new Map(Object.entries(options.rule_labels));
+      const values = {
+        labelA: ruleFilterLabelFor('lg.rule.a'),
+        labelC: ruleFilterLabelFor('lg.rule.c'),
+        fromLabel: ruleFilterValueFromInput('lg.rule.a · 弱加密'),
+        fromId: ruleFilterValueFromInput('lg.rule.b'),
+        empty: ruleFilterValueFromInput(''),
+        raw: ruleFilterValueFromInput('custom.rule')
+      };
+      const list = {
+        options: [
+          {value: 'lg.rule.a · 弱加密', hidden: false},
+          {value: 'lg.rule.b · Hardcoded credential', hidden: false}
+        ]
+      };
+      globalThis.document = {getElementById: (id) => id === 'rule-filter-options' ? list : null};
+      renderRuleFilterOptions('credential');
+      const credential = list.options.map((option) => option.hidden);
+      renderRuleFilterOptions('');
+      const emptyQuery = list.options.map((option) => option.hidden);
+      return {options, values, credential, emptyQuery};
+    ''')
+    assert result['options'] == {
+        'rule_ids': ['lg.rule.a', 'lg.rule.b', 'lg.rule.c'],
+        'rule_labels': {'lg.rule.a': '弱加密', 'lg.rule.b': 'Hardcoded credential'},
+        'scanners': ['gitleaks', 'N/A', 'semgrep'],
+    }
+    assert result['values'] == {
+        'labelA': 'lg.rule.a · 弱加密', 'labelC': 'lg.rule.c',
+        'fromLabel': 'lg.rule.a', 'fromId': 'lg.rule.b',
+        'empty': 'all', 'raw': 'custom.rule',
+    }
+    assert result['credential'] == [True, False]
+    assert result['emptyQuery'] == [False, False]
+
+
+def test_ui_rule_search_datalist_render_and_filter_state():
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', checked: false,
+        disabled: false, hidden: false, items: [], children: [], attrs: {}, dataset: {},
+        listeners: {}, scrollTop: 0, options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children.slice(); },
+        querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        addEventListener(type, handler) { this.listeners[type] = handler; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id === 'rule-filter' ? 'INPUT' : '');
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const ruleInput = document.getElementById('rule-filter');
+      ruleInput.setAttribute('list', 'rule-filter-options');
+      const all = [
+        {id: 'a'.repeat(32), rule_id: 'lg.rule.a', rule_name: '弱加密', scanner: 'semgrep'},
+        {id: 'b'.repeat(32), rule_id: 'lg.rule.b', rule_name: 'Hardcoded credential', scanner: 'gitleaks'}
+      ];
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: all};
+      state.severity = 'all';
+      state.ready = true;
+      populateFindingFilters(all);
+      const list = document.getElementById('rule-filter-options');
+      const initial = {
+        inputValue: ruleInput.value,
+        options: list.children.map((option) => option.value)
+      };
+      ruleInput.value = 'lg.rule.b · Hardcoded credential';
+      const selectedRule = issueFilters().rule_id;
+      saveIssueFilterState();
+      const saved = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+      ruleInput.value = '';
+      const cleared = issueFilters().rule_id;
+      return {initial, selectedRule, savedRule: saved.rule_id, savedKeys: Object.keys(saved).sort(), cleared};
+    ''')
+    assert result == {
+        'initial': {
+            'inputValue': '',
+            'options': ['lg.rule.a · 弱加密', 'lg.rule.b · Hardcoded credential'],
+        },
+        'selectedRule': 'lg.rule.b',
+        'savedRule': 'lg.rule.b',
+        'savedKeys': ['mode', 'review', 'rule_id', 'scanner', 'search', 'severity', 'sort', 'triage', 'unreviewedOnly'],
+        'cleared': 'all',
+    }

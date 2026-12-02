@@ -29,6 +29,7 @@
     reviewPending: new Set(), reviewErrors: new Map(),
     selectedIssues: new Set(), batchReviewing: false, batchDecision: null, batchNote: '',
     issueSort: 'risk', issueGroupMode: 'flat', issueCollapsedGroups: new Set(),
+    ruleFilterLabels: new Map(),
     issueRenderLimit: ISSUE_PAGE_SIZE, issuePageSignature: '',
     compareAudits: [], comparison: null, compareGroup: 'added', comparing: false,
     compareFilter: '', compareSeverity: 'all', compareReviewStatus: 'all',
@@ -1856,6 +1857,13 @@
   function setFilterSelectValue(id, value) {
     const control = $(id);
     if (!control) return;
+    const tag = String(control.tagName || control.tag || '').toLowerCase();
+    const isSearchInput = id === 'rule-filter' && (tag === 'input' || Boolean(control.getAttribute?.('list')));
+    const isSelect = !isSearchInput;
+    if (id === 'rule-filter' && !isSelect) {
+      control.value = value === 'all' || !value ? '' : ruleFilterLabelFor(value);
+      return;
+    }
     const valid = [...(control.options || [])].some((option) => option.value === value);
     control.value = valid ? value : 'all';
   }
@@ -2059,19 +2067,50 @@
     if (expand) expand.disabled = !active;
   }
 
+  function ruleNameOf(issue) {
+    return text(issue?.rule_name || issue?.rule_title || issue?.rule?.name || issue?.rule?.title, '');
+  }
   function findingsFilterOptions(list) {
     const rules = new Set();
+    const ruleLabels = {};
     const scanners = new Set();
     (Array.isArray(list) ? list : []).filter((issue) => issue && typeof issue === 'object').forEach((issue) => {
       const identity = issueIdentity(issue);
-      rules.add(identity.rule_id);
+      const ruleId = identity.rule_id;
+      rules.add(ruleId);
+      const name = ruleNameOf(issue);
+      if (name && !ruleLabels[ruleId]) ruleLabels[ruleId] = name;
       scanners.add(identity.scanner);
       scanners.add(identity.engine);
     });
     return {
       rule_ids: [...rules].sort((a, b) => a.localeCompare(b, 'zh-CN')),
+      rule_labels: ruleLabels,
       scanners: [...scanners].sort((a, b) => a.localeCompare(b, 'zh-CN')),
     };
+  }
+  function ruleFilterLabelFor(ruleId) {
+    const id = text(ruleId, '');
+    const name = state.ruleFilterLabels?.get(id);
+    return name ? `${id} · ${name}` : id;
+  }
+  function ruleFilterValueFromInput(value) {
+    const raw = text(value, '').trim();
+    if (!raw || raw === 'all') return 'all';
+    if (state.ruleFilterLabels) {
+      for (const [id] of state.ruleFilterLabels) {
+        if (raw === id || raw === ruleFilterLabelFor(id)) return id;
+      }
+    }
+    return raw.split(' · ')[0].trim() || 'all';
+  }
+  function renderRuleFilterOptions(query = '') {
+    const list = $('rule-filter-options');
+    if (!list) return;
+    const needle = text(query, '').trim().toLocaleLowerCase();
+    [...(list.options || [])].forEach((option) => {
+      option.hidden = !text(option.value, '').toLocaleLowerCase().includes(needle);
+    });
   }
 
   function filteredFindings(list, filters = {}) {
@@ -2098,7 +2137,7 @@
       severity: state.severity,
       review: $('review-filter')?.value,
       triage: $('triage-filter')?.value,
-      rule_id: $('rule-filter')?.value,
+      rule_id: ruleFilterValueFromInput($('rule-filter')?.value),
       scanner: $('scanner-filter')?.value,
       search: $('issue-search')?.value,
     };
@@ -2286,9 +2325,27 @@
   }
 
   function fillFilterSelect(id, values, allLabel) {
-    const select = $(id);
-    if (!select) return;
-    const current = select.value || 'all';
+    const control = $(id);
+    if (!control) return;
+    const tag = String(control.tagName || control.tag || '').toLowerCase();
+    const isSearchInput = id === 'rule-filter' && (tag === 'input' || Boolean(control.getAttribute?.('list')));
+    const isSelect = !isSearchInput;
+    const current = isSelect ? (control.value || 'all') : ruleFilterValueFromInput(control.value);
+    if (!isSelect) {
+      const list = $(control.getAttribute?.('list'));
+      if (!list) return;
+      const options = values.map((value) => {
+        const option = node('option', '', ruleFilterLabelFor(value));
+        option.value = ruleFilterLabelFor(value);
+        option.dataset.ruleId = value;
+        if (option.setAttribute) option.setAttribute('data-rule-id', value);
+        return option;
+      });
+      list.replaceChildren(...options);
+      control.value = values.includes(current) ? ruleFilterLabelFor(current) : '';
+      renderRuleFilterOptions(control.value);
+      return;
+    }
     const options = [node('option', '', allLabel)];
     options[0].value = 'all';
     values.forEach((value) => {
@@ -2296,12 +2353,13 @@
       option.value = value;
       options.push(option);
     });
-    select.replaceChildren(...options);
-    select.value = values.includes(current) ? current : 'all';
+    control.replaceChildren(...options);
+    control.value = values.includes(current) ? current : 'all';
   }
 
   function populateFindingFilters(all) {
     const options = findingsFilterOptions(all);
+    state.ruleFilterLabels = new Map(Object.entries(options.rule_labels || {}));
     fillFilterSelect('rule-filter', options.rule_ids, '全部规则');
     fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');
     applyPendingFilterState();
@@ -3360,6 +3418,10 @@
     renderIssues();
   });
   $('triage-filter').addEventListener('change', renderIssues);
+  $('rule-filter').addEventListener('input', (event) => {
+    renderRuleFilterOptions(event.target.value);
+    if (!text(event.target.value).trim()) renderIssues();
+  });
   $('rule-filter').addEventListener('change', renderIssues);
   $('scanner-filter').addEventListener('change', renderIssues);
   $('clear-filters').addEventListener('click', clearIssueFilters);
