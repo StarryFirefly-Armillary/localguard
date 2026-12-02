@@ -1934,16 +1934,20 @@
     });
     return counts;
   }
-  function issueGroupSeverityStats(items) {
-    const counts = new Map();
+  function issueGroupSeverityDistribution(items) {
+    const counts = {};
+    SEVERITY_ORDER.forEach((level) => { counts[level] = 0; });
     items.forEach((issue) => {
       const level = severity(issue);
-      counts.set(level, (counts.get(level) || 0) + 1);
+      if (Object.hasOwn(counts, level)) counts[level] += 1;
     });
-    return ['critical', 'high', 'medium', 'low', 'info', 'unknown']
-      .filter((level) => counts.has(level))
-      .map((level) => `${SEVERITIES[level]} ${counts.get(level)}`)
+    return SEVERITY_ORDER
+      .filter((level) => counts[level] > 0)
+      .map((level) => `${SEVERITIES[level]} ${counts[level]}`)
       .join(' · ');
+  }
+  function issueGroupSeverityStats(items) {
+    return issueGroupSeverityDistribution(items);
   }
   function issueGroupLabel(name, items) {
     const progress = issueGroupReviewProgress(items);

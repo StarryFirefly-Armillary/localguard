@@ -7123,3 +7123,102 @@ def test_ui_severity_filter_counts_render():
         'critical': '1', 'high': '1', 'unknown': '0',
         'allPressed': 'false', 'highPressed': 'true',
     }
+
+
+def test_ui_issue_group_severity_distribution_helper():
+    result = run_ui('''
+      return {
+        distribution: issueGroupSeverityDistribution([
+          {severity: 'unknown'}, {severity: 'low'}, {severity: 'critical'},
+          {severity: 'low'}, {severity: 'high'}, {severity: 'critical'},
+          {severity: 'low'}, {bogus: true}
+        ]),
+        empty: issueGroupSeverityDistribution([])
+      };
+    ''')
+    assert result == {
+        'distribution': '严重 2 · 高危 1 · 低危 3 · 未分级 2',
+        'empty': '',
+    }
+
+
+def test_ui_issue_group_severity_distribution_render_when_collapsed():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tag, id: '', className: '', textContent: '', value: 'all', checked: false,
+          disabled: false, hidden: false, indeterminate: false,
+          items: [], children: [], attrs: {}, dataset: {}, listeners: {}, scrollTop: 0, options: [],
+          classList: {toggle() {}, remove() {}, add() {}},
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children.slice(); },
+          querySelectorAll(selector) {
+            return selector === '[data-focus-key]'
+              ? this.items.filter((item) => item.dataset.focusKey)
+              : [];
+          },
+          contains(node) { return this.items.includes(node); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          focus() { globalThis.document.activeElement = this; },
+          addEventListener(type, handler) { this.listeners[type] = handler; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const levels = ['critical', 'critical', 'high', 'low', 'low', 'low', 'unknown'];
+      const sampleIssues = levels.map((severityValue, index) => ({
+        id: String(index).repeat(32), title: `Finding ${index}`, severity: severityValue,
+        category: 'other', review: 'unreviewed',
+        locations: [{path: 'src/a.py', line: String(index + 1)}]
+      }));
+      state.audit = {audit_id: 'audit-1', status: 'completed', truncated: false, root: 'C:/src', issues: sampleIssues};
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      state.ready = true;
+      state.batchReviewing = false;
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.changedFiles = new Set();
+      state.exportingFilteredCsv = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.unreviewedOnly = false;
+      document.getElementById('issue-search').value = '';
+      document.getElementById('review-filter').value = 'all';
+      document.getElementById('triage-filter').value = 'all';
+      document.getElementById('rule-filter').value = 'all';
+      document.getElementById('scanner-filter').value = 'all';
+      renderIssues();
+      const section = document.getElementById('issues-list').children[0];
+      return {
+        label: section.children[0].textContent,
+        childCount: section.children.length
+      };
+    ''')
+    assert result == {
+        'label': 'src/a.py · 7 条 · 严重 2 · 高危 1 · 低危 3 · 未分级 1 · 确认 0 · 误报 0 · 已复核 0/7',
+        'childCount': 3,
+    }
