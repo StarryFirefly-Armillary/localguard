@@ -11827,3 +11827,73 @@ def test_ui_jump_next_unreviewed_cycles_and_wraps():
     assert result['order'] == [f'select:{issue_id}' for issue_id in ids + [ids[0], ids[1]]]
     assert result['focusOptions'] == {'preventScroll': True}
     assert result['scrollOptions'] == {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'}
+
+
+def test_ui_jump_next_unreviewed_restarts_after_manual_reviewed_selection():
+    result = run_ui('''
+      const elements = {};
+      const focusOrder = [];
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {},
+        focus() { focusOrder.push(this.dataset.focusKey); },
+        scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review_status) => ({id: id.repeat(32), title: `Finding ${id}`,
+        review_status, severity: 'high', category: 'other'});
+      const reviewed = issue('a', 'confirmed');
+      const pending = [issue('b', 'unreviewed'), issue('c', 'unreviewed'), issue('d', 'unreviewed')];
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = 'c'.repeat(32);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [reviewed, ...pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        return [...pending, reviewed].map((item) => {
+          const target = makeElement('input');
+          target.dataset.focusKey = `select:${item.id}`;
+          return target;
+        });
+      };
+      const fromPending = nextUnreviewedVisibleIssue()?.id;
+      jumpToNextUnreviewed();
+      state.selectedIssue = reviewed.id;
+      const helperAfterReviewed = nextUnreviewedVisibleIssue()?.id;
+      jumpToNextUnreviewed();
+      const selectionAfterReviewed = state.selectedIssue;
+      state.selectedIssue = 'z'.repeat(32);
+      const helperAfterUnknown = nextUnreviewedVisibleIssue()?.id;
+      return {
+        fromPending,
+        helperAfterReviewed,
+        helperAfterUnknown,
+        order: [...focusOrder],
+        selectionAfterReviewed
+      };
+    ''')
+    ids = ['b' * 32, 'c' * 32, 'd' * 32]
+    assert result['fromPending'] == ids[2]
+    assert result['helperAfterReviewed'] == ids[0]
+    assert result['helperAfterUnknown'] == ids[0]
+    assert result['order'] == [f'select:{issue_id}' for issue_id in [ids[2], ids[0]]]
+    assert result['selectionAfterReviewed'] == ids[0]
