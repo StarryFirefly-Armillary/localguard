@@ -11213,3 +11213,69 @@ def test_ui_queue_progress_export_button_syncs_after_poll_audit():
         'count': 2,
         'seq': 2,
     }
+
+
+def test_ui_queue_progress_shortcut_without_export_button_does_not_restore_focus():
+    result = run_ui('''
+      const elements = {};
+      let focusCalls = 0;
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], clicked: false, removed: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() { this.removed = true; },
+        click() { this.clicked = true; }, focus() { focusCalls += 1; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})},
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (id === 'export-queue-progress') return null;
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let objectUrls = 0;
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => { objectUrls += 1; return 'blob:queue'; }, revokeObjectURL: () => {}};
+      let announcement = '';
+      announce = (message) => { announcement = message; };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review: 'unreviewed', category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [issue('a')]};
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      const event = {
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'q',
+        preventDefault() { this.prevented = true; }
+      };
+      const handled = handleIssueQueueProgressShortcut(event);
+      return {
+        handled, prevented: Boolean(event.prevented), objectUrls, blobs,
+        filename: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        focusCalls, announcement
+      };
+    ''')
+    assert result == {
+        'handled': True,
+        'prevented': True,
+        'objectUrls': 1,
+        'blobs': 1,
+        'filename': 'localguard-audit-1-queue-progress.csv',
+        'clicked': True,
+        'removed': True,
+        'focusCalls': 0,
+        'announcement': '复核队列进度 CSV 已交给浏览器下载。',
+    }
