@@ -2417,6 +2417,37 @@
     const total = all.length;
     return { reviewed, total, percent: total ? Math.round(reviewed * 100 / total) : 0 };
   }
+  function issueQueueProgress() {
+    const all = issueReviewProgressItems();
+    const decisions = issueGroupDecisionCounts(all);
+    const unreviewed = all.filter((issue) => reviewOf(issue) === 'unreviewed').length;
+    const total = all.length;
+    const reviewed = total - unreviewed;
+    return {
+      unreviewed, total, reviewed,
+      confirmed: decisions.confirmed, falsePositive: decisions.falsePositive,
+      percent: total ? Math.round(reviewed * 100 / total) : 0
+    };
+  }
+  function renderIssueQueueProgress() {
+    const progress = issueQueueProgress();
+    const valueText = `待复核 ${progress.unreviewed} / 总数 ${progress.total} · 已确认 ${progress.confirmed} · 误报 ${progress.falsePositive}`;
+    const label = $('issue-queue-progress-label');
+    if (label) label.textContent = valueText;
+    const bar = $('issue-queue-progress');
+    if (bar) {
+      bar.value = progress.percent;
+      if (bar.setAttribute) {
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', '100');
+        bar.setAttribute('aria-valuenow', String(progress.percent));
+        bar.setAttribute('aria-valuetext', valueText);
+      }
+    }
+    const percent = $('issue-queue-progress-percent');
+    if (percent) percent.textContent = `${progress.percent}%`;
+  }
   function issueSeverityReviewProgress() {
     const all = issueReviewProgressItems();
     return SEVERITY_ORDER.map((level) => {
@@ -2744,6 +2775,7 @@
     }
     $('issue-review-progress-percent').textContent = `${reviewProgress.percent}%`;
     renderSeverityReviewProgress();
+    renderIssueQueueProgress();
     $('selected-count').textContent = String(selectedVisibleIssueIds().length);
     renderBatchSelectionBar();
     updateIssueBulkCopyButton(items.length);

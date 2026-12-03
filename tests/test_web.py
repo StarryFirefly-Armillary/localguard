@@ -10156,3 +10156,88 @@ def test_ui_severity_badges_refresh_after_audit_adoption_with_critical_counts():
         'renderSnapshots': [expected],
         'badges': ['2', '0', '1', '0', '0', '0'],
     }
+
+
+def test_ui_review_queue_progress_helper_and_render():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.reviews = new Map([
+        [`${'a'.repeat(32)}`, 'confirmed'], [`${'b'.repeat(32)}`, 'false_positive']
+      ]);
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      const before = issueQueueProgress();
+      renderIssueQueueProgress();
+      const initialRender = {
+        label: elements['issue-queue-progress-label'].textContent,
+        value: elements['issue-queue-progress'].value,
+        percent: elements['issue-queue-progress-percent'].textContent,
+        attrs: {...elements['issue-queue-progress'].attrs}
+      };
+      state.unreviewedOnly = true;
+      const afterToggle = issueQueueProgress();
+      renderIssueQueueProgress();
+      const toggledRender = {
+        label: elements['issue-queue-progress-label'].textContent,
+        value: elements['issue-queue-progress'].value,
+        percent: elements['issue-queue-progress-percent'].textContent,
+        attrs: {...elements['issue-queue-progress'].attrs}
+      };
+      return {before, afterToggle, initialRender, toggledRender};
+    ''')
+    expected = {
+        'unreviewed': 2, 'total': 4, 'reviewed': 2,
+        'confirmed': 1, 'falsePositive': 1, 'percent': 50,
+    }
+    expected_render = {
+        'label': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+        'value': 50,
+        'percent': '50%',
+        'attrs': {
+            'role': 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
+            'aria-valuenow': '50',
+            'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+        },
+    }
+    assert result['before'] == expected
+    assert result['afterToggle'] == expected
+    assert result['initialRender'] == expected_render
+    assert result['toggledRender'] == expected_render
+
+
+def test_ui_review_queue_progress_markup_exists():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    line = next(line for line in html.splitlines() if 'id="issue-queue-progress"' in line)
+    assert 'role="progressbar"' in line
+    assert 'aria-label="复核队列进度"' in line
+    assert 'aria-valuetext=' in line
+    assert 'id="issue-queue-progress-label"' in line
+    assert 'id="issue-queue-progress-percent"' in line
