@@ -10001,3 +10001,85 @@ def test_ui_group_summary_text_export_leaves_state_and_button_unchanged():
         'buttonDisabled': False, 'summaryText': '分组摘要', 'summaryHidden': False,
     }
     assert result == {'before': expected, 'after': expected, 'blobs': 1, 'focused': True}
+
+
+def test_ui_collapsed_badge_reflects_groups_after_audit_adoption():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        checked: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, focus() {}, click() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => ({
+        severity: 'all', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all',
+        sort: 'risk', search: '', unreviewedOnly: false, mode: 'file', groupSummary: ''
+      });
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      updateControls = () => {};
+      announce = () => {};
+      const issue = (id, path) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review: 'unreviewed', category: 'other',
+        locations: [{path, line: '11'}]});
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-old', status: 'completed', issues: [issue('a', 'old/a.py')]};
+      state.severity = 'all';
+      state.issueCollapsedGroups = new Set();
+      const groupSnapshots = [];
+      renderIssues = () => {
+        const groups = groupIssuesBy(visibleIssues(), issueGroupMode());
+        groupSnapshots.push(groups.map((group) => group.name));
+        updateIssueGroupBulkButtons(groups);
+      };
+      adoptAudit({
+        audit_id: 'audit-new', status: 'completed',
+        issues: [issue('a', 'new/a.py'), issue('b', 'new/a.py'), issue('c', 'new/b.py')]
+      });
+      const badge = elements['issue-collapsed-badge'];
+      return {
+        groupSnapshots,
+        badge: {
+          hidden: badge.hidden, text: badge.textContent, action: badge.dataset.action,
+          collapseDisabled: elements['issue-collapse-all'].disabled,
+          expandDisabled: elements['issue-expand-all'].disabled
+        }
+      };
+    ''')
+    assert result == {
+        'groupSnapshots': [['new/a.py', 'new/b.py']],
+        'badge': {
+            'hidden': False, 'text': '折叠 0/2 组', 'action': 'collapse',
+            'collapseDisabled': False, 'expandDisabled': False,
+        },
+    }
