@@ -10985,7 +10985,9 @@ def test_ui_review_progress_bars_render_side_by_side_with_independent_aria():
     assert 'aria-label="复核完成进度"' in total_line
     assert 'aria-label="复核队列进度"' in queue_line
     assert 'aria-valuetext="0%"' in total_line
-    assert 'aria-valuetext="待复核 0 / 总数 0' in queue_line
+    initial_text = '待复核 0 / 总数 0，已确认 0，误报 0'
+    assert f'>{initial_text}</span>' in queue_line
+    assert f'aria-valuetext="{initial_text}"' in queue_line
     assert html.index(total_line) < html.index(queue_line)
 
     result = run_ui('''
