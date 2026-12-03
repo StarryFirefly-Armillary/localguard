@@ -11650,3 +11650,93 @@ def test_ui_jump_next_unreviewed_helper_render_disabled_and_focus():
     assert result['targetFocused'] is True
     assert result['targetFocusOptions'] == {'preventScroll': True}
     assert result['wrongTargetFocused'] is False
+
+
+def test_ui_jump_next_unreviewed_shortcut_parse_guard_and_focus():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const event = (overrides = {}) => ({
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'n',
+        preventDefault() { this.prevented = true; },
+        ...overrides
+      });
+      const parsed = {
+        lower: jumpNextUnreviewedShortcutFromEvent(event()),
+        upper: jumpNextUnreviewedShortcutFromEvent(event({key: 'N'})),
+        noCtrl: jumpNextUnreviewedShortcutFromEvent(event({ctrlKey: false})),
+        noShift: jumpNextUnreviewedShortcutFromEvent(event({shiftKey: false})),
+        alt: jumpNextUnreviewedShortcutFromEvent(event({altKey: true})),
+        meta: jumpNextUnreviewedShortcutFromEvent(event({metaKey: true})),
+        otherKey: jumpNextUnreviewedShortcutFromEvent(event({key: 'q'})),
+        missing: jumpNextUnreviewedShortcutFromEvent(null)
+      };
+      issuePanelKeyboardTarget = () => true;
+      jumpNextUnreviewedDisabled = () => true;
+      const disabledEvent = event();
+      const disabled = {
+        handled: handleJumpNextUnreviewedShortcut(disabledEvent),
+        prevented: Boolean(disabledEvent.prevented)
+      };
+
+      jumpNextUnreviewedDisabled = () => false;
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review_status: 'unreviewed', category: 'other'});
+      const pending = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      let renders = 0;
+      renderIssues = () => { renders += 1; };
+      const enabledEvent = event();
+      const handled = handleJumpNextUnreviewedShortcut(enabledEvent);
+      return {
+        parsed, disabled, handled,
+        prevented: Boolean(enabledEvent.prevented), renders,
+        selectedIssue: state.selectedIssue,
+        targetFocused: target.focused,
+        targetFocusOptions: target.focusOptions,
+        targetScrollOptions: target.scrollOptions
+      };
+    ''')
+    pending_id = 'b' * 32
+    assert result['parsed'] == {
+        'lower': True, 'upper': True,
+        'noCtrl': False, 'noShift': False,
+        'alt': False, 'meta': False, 'otherKey': False, 'missing': False,
+    }
+    assert result['disabled'] == {'handled': False, 'prevented': False}
+    assert result['handled'] is True
+    assert result['prevented'] is True
+    assert result['renders'] == 1
+    assert result['selectedIssue'] == pending_id
+    assert result['targetFocused'] is True
+    assert result['targetFocusOptions'] == {'preventScroll': True}
+    assert result['targetScrollOptions'] == {
+        'block': 'center', 'inline': 'nearest', 'behavior': 'auto',
+    }
