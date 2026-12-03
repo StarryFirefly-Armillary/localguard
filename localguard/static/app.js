@@ -288,6 +288,7 @@
     $('export-group-summary-text').disabled = exportGroupSummaryTextDisabled();
     $('export-queue-list').disabled = exportQueueListDisabled();
     $('export-queue-progress').disabled = exportQueueProgressDisabled();
+    renderJumpNextUnreviewedButton();
     $('export-severity-progress').disabled = exportSeverityProgressDisabled();
     $('export-review-notes').disabled = exportReviewNotesDisabled();
     $('include-collapsed-groups').checked = state.includeCollapsedGroupsInCsv === true;
@@ -2477,6 +2478,41 @@
         lastIssueQueueProgressAnnouncement = signature;
       }
     }
+    renderJumpNextUnreviewedButton();
+  }
+  function nextUnreviewedVisibleIssue() {
+    return visibleIssues().find((issue) => reviewOf(issue) === 'unreviewed') || null;
+  }
+  function jumpNextUnreviewedDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive()
+      || !issues().length || !nextUnreviewedVisibleIssue();
+  }
+  function renderJumpNextUnreviewedButton() {
+    if (typeof document === 'undefined') return;
+    const button = $('jump-next-unreviewed');
+    if (!button) return;
+    const hasUnreviewed = Boolean(nextUnreviewedVisibleIssue());
+    button.disabled = jumpNextUnreviewedDisabled();
+    button.textContent = hasUnreviewed ? '下一待复核' : '无待复核';
+  }
+  function focusIssueByKey(focusKey) {
+    const list = $('issues-list');
+    if (!list?.querySelectorAll) return false;
+    const target = [...list.querySelectorAll('[data-focus-key]')]
+      .find((item) => item.dataset.focusKey === focusKey);
+    if (!target) return false;
+    if (target.scrollIntoView) target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });
+    if (target.focus) target.focus({ preventScroll: true });
+    return true;
+  }
+  function jumpToNextUnreviewed() {
+    if (jumpNextUnreviewedDisabled()) return false;
+    const issue = nextUnreviewedVisibleIssue();
+    if (!issue) return false;
+    const id = text(issue.id);
+    state.selectedIssue = id;
+    renderIssues();
+    return focusIssueByKey(`select:${id}`);
   }
   function queueProgressCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-queue-progress.csv`;
@@ -2935,6 +2971,7 @@
     if (focusKey && list.contains(focus) === false) {
       [...list.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
     }
+    renderJumpNextUnreviewedButton();
   }
 
   function locationButton(location, issueId, label) {
@@ -3963,6 +4000,7 @@
   $('export-group-collapse-state').addEventListener('click', (event) => downloadGroupCollapseStateCsv(event.currentTarget));
   $('export-group-summary-text').addEventListener('click', (event) => downloadGroupSummaryTextCsv(event.currentTarget));
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
+  $('jump-next-unreviewed').addEventListener('click', () => jumpToNextUnreviewed());
   $('export-queue-progress').addEventListener('click', (event) => downloadQueueProgressCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
   $('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));

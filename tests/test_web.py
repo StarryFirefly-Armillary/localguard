@@ -11547,3 +11547,106 @@ def test_ui_queue_progress_label_aria_and_status_share_text_format():
         'aria': scoped,
         'status': '复核队列进度：' + scoped,
     }
+
+
+def test_ui_jump_next_unreviewed_helper_render_disabled_and_focus():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    button_line = next(line for line in html.splitlines() if 'id="jump-next-unreviewed"' in line)
+    assert 'type="button"' in button_line
+    assert 'disabled' in button_line
+    assert '>下一待复核</button>' in button_line
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review_status) => ({id: id.repeat(32), title: `Finding ${id}`,
+        review_status, severity: 'high', category: 'other'});
+      const reviewed = issue('a', 'confirmed');
+      const pending = issue('b', 'unreviewed');
+      const pendingLater = issue('c', 'unreviewed');
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [reviewed, pending, pendingLater]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const button = document.getElementById('jump-next-unreviewed');
+      const readButton = () => ({disabled: button.disabled, text: button.textContent});
+
+      renderJumpNextUnreviewedButton();
+      const enabled = {nextId: nextUnreviewedVisibleIssue()?.id, ...readButton()};
+
+      state.audit.issues = [reviewed];
+      renderJumpNextUnreviewedButton();
+      const noPendingIssue = nextUnreviewedVisibleIssue();
+      const noPending = {nextId: noPendingIssue ? noPendingIssue.id : null, ...readButton()};
+
+      state.audit.issues = [];
+      renderJumpNextUnreviewedButton();
+      const empty = readButton();
+
+      state.audit.issues = [reviewed, pending];
+      state.ready = false;
+      renderJumpNextUnreviewedButton();
+      const notReady = readButton();
+
+      state.ready = true;
+      isActive = () => true;
+      renderJumpNextUnreviewedButton();
+      const active = readButton();
+      const blockedWhenActive = jumpToNextUnreviewed();
+
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const wrongTarget = makeElement('input');
+      wrongTarget.dataset.focusKey = `select:${reviewed.id}`;
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      let renders = 0;
+      renderIssues = () => { renders += 1; };
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [wrongTarget, target] : [];
+      const jumped = jumpToNextUnreviewed();
+      return {
+        enabled, noPending, empty, notReady, active,
+        blockedWhenActive, jumped,
+        renders, selectedIssue: state.selectedIssue,
+        targetFocused: target.focused,
+        targetFocusOptions: target.focusOptions,
+        targetScrollOptions: target.scrollOptions,
+        wrongTargetFocused: wrongTarget.focused
+      };
+    ''')
+    pending_id = 'b' * 32
+    assert result['enabled'] == {
+        'nextId': pending_id, 'disabled': False, 'text': '下一待复核',
+    }
+    assert result['noPending'] == {'nextId': None, 'disabled': True, 'text': '无待复核'}
+    assert result['empty'] == {'disabled': True, 'text': '无待复核'}
+    assert result['notReady'] == {'disabled': True, 'text': '下一待复核'}
+    assert result['active'] == {'disabled': True, 'text': '下一待复核'}
+    assert result['blockedWhenActive'] is False
+    assert result['jumped'] is True
+    assert result['renders'] == 1
+    assert result['selectedIssue'] == pending_id
+    assert result['targetFocused'] is True
+    assert result['targetFocusOptions'] == {'preventScroll': True}
+    assert result['wrongTargetFocused'] is False
