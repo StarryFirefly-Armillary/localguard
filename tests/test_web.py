@@ -9949,3 +9949,55 @@ def test_ui_group_summary_text_csv_escapes_formula_injection():
     assert '=cmd' not in result['summary']
     assert result['rows'] == [['summary'], ["=cmd|'/c calc'!A1"]]
     assert result['csv'] == "\ufeffsummary\r\n'=cmd|'/c calc'!A1\r\n"
+
+
+def test_ui_group_summary_text_export_leaves_state_and_button_unchanged():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        focused: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {},
+        click() {}, focus() { this.focused = true; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      const button = document.getElementById('export-group-summary-text');
+      setIssueGroupSummaryText('分组摘要');
+      const snapshot = () => ({
+        summary: state.groupSummaryText,
+        auditId: state.audit.audit_id,
+        disabled: exportGroupSummaryTextDisabled(),
+        buttonDisabled: button.disabled,
+        summaryText: elements['issue-group-summary'].textContent,
+        summaryHidden: elements['issue-group-summary'].hidden
+      });
+      const before = snapshot();
+      downloadGroupSummaryTextCsv(button);
+      const after = snapshot();
+      return {before, after, blobs, focused: button.focused};
+    ''')
+    expected = {
+        'summary': '分组摘要', 'auditId': 'audit-1', 'disabled': False,
+        'buttonDisabled': False, 'summaryText': '分组摘要', 'summaryHidden': False,
+    }
+    assert result == {'before': expected, 'after': expected, 'blobs': 1, 'focused': True}
