@@ -10226,21 +10226,21 @@ def test_ui_review_queue_progress_helper_and_render():
         'confirmed': 1, 'falsePositive': 1, 'percent': 50,
     }
     expected_render = {
-        'label': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+        'label': '待复核 2 / 总数 4，已确认 1，误报 1',
         'value': 50,
         'percent': '50%',
         'attrs': {
             'role': 'progressbar', 'aria-valuemin': '0', 'aria-valuemax': '100',
             'aria-valuenow': '50',
-            'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+            'aria-valuetext': '待复核 2 / 总数 4，已确认 1，误报 1',
         },
     }
     expected_toggled_render = {
         **expected_render,
-        'label': expected_render['label'] + ' · 仅看待复核',
+        'label': expected_render['label'] + '，仅看待复核',
         'attrs': {
             **expected_render['attrs'],
-            'aria-valuetext': expected_render['attrs']['aria-valuetext'] + ' · 仅看待复核',
+            'aria-valuetext': expected_render['attrs']['aria-valuetext'] + '，仅看待复核',
         },
     }
     assert result['before'] == expected
@@ -10430,7 +10430,7 @@ def test_ui_queue_progress_excludes_collapsed_groups():
         'unreviewed': 1, 'total': 2, 'reviewed': 1,
         'confirmed': 1, 'falsePositive': 0, 'percent': 50,
     }
-    expected_text = '待复核 1 / 总数 2 · 已确认 1 · 误报 0'
+    expected_text = '待复核 1 / 总数 2，已确认 1，误报 0'
     assert result['label'] == expected_text
     assert result['valueText'] == expected_text
 
@@ -10502,7 +10502,7 @@ def test_ui_queue_progress_refreshes_after_poll_audit():
         'unreviewed': 2, 'total': 4, 'reviewed': 2,
         'confirmed': 1, 'falsePositive': 1, 'percent': 50,
     }
-    expected_text = '待复核 2 / 总数 4 · 已确认 1 · 误报 1'
+    expected_text = '待复核 2 / 总数 4，已确认 1，误报 1'
     assert result == {
         'snapshots': [expected], 'label': expected_text, 'valueText': expected_text,
         'count': 4, 'seq': 1,
@@ -10583,7 +10583,7 @@ def test_ui_queue_progress_poll_audit_ignores_stale_response():
         'unreviewed': 0, 'total': 1, 'reviewed': 1,
         'confirmed': 1, 'falsePositive': 0, 'percent': 100,
     }
-    expected_text = '待复核 0 / 总数 1 · 已确认 1 · 误报 0'
+    expected_text = '待复核 0 / 总数 1，已确认 1，误报 0'
     assert result == {
         'snapshots': [expected], 'label': expected_text, 'valueText': expected_text,
         'count': 1, 'seq': 2,
@@ -10679,7 +10679,7 @@ def test_ui_queue_progress_refreshes_after_audit_adoption():
         'unreviewed': 2, 'total': 4, 'reviewed': 2,
         'confirmed': 1, 'falsePositive': 1, 'percent': 50,
     }
-    expected_text = '待复核 2 / 总数 4 · 已确认 1 · 误报 1'
+    expected_text = '待复核 2 / 总数 4，已确认 1，误报 1'
     assert result == {
         'snapshots': [expected], 'label': expected_text,
         'valueText': expected_text, 'count': 4,
@@ -10897,7 +10897,7 @@ def test_ui_queue_progress_ignores_inflight_poll_after_audit_adoption():
         'unreviewed': 2, 'total': 4, 'reviewed': 2,
         'confirmed': 1, 'falsePositive': 1, 'percent': 50,
     }
-    expected_text = '待复核 2 / 总数 4 · 已确认 1 · 误报 1'
+    expected_text = '待复核 2 / 总数 4，已确认 1，误报 1'
     assert result['afterAdopt'] == {
         'snapshots': [expected_progress], 'label': expected_text, 'valueText': expected_text,
     }
@@ -10964,7 +10964,7 @@ def test_ui_queue_progress_csv_matches_collapsed_group_denominator():
         ['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent'],
         [1, 2, 1, 1, 0, 50],
     ]
-    expected_text = '待复核 1 / 总数 2 · 已确认 1 · 误报 0'
+    expected_text = '待复核 1 / 总数 2，已确认 1，误报 0'
     assert result['rows'] == expected_rows
     assert result['csv'] == (
         '\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n'
@@ -10985,7 +10985,7 @@ def test_ui_review_progress_bars_render_side_by_side_with_independent_aria():
     assert 'aria-label="复核完成进度"' in total_line
     assert 'aria-label="复核队列进度"' in queue_line
     assert 'aria-valuetext="0%"' in total_line
-    assert 'aria-valuetext="待复核 0 / 总数 0 · 已确认 0 · 误报 0"' in queue_line
+    assert 'aria-valuetext="待复核 0 / 总数 0' in queue_line
     assert html.index(total_line) < html.index(queue_line)
 
     result = run_ui('''
@@ -11055,7 +11055,7 @@ def test_ui_review_progress_bars_render_side_by_side_with_independent_aria():
             'role': 'progressbar',
             'aria-valuemin': '0', 'aria-valuemax': '100',
             'aria-valuenow': '50',
-            'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+            'aria-valuetext': '待复核 2 / 总数 4，已确认 1，误报 1',
         },
     }
 
@@ -11484,4 +11484,64 @@ def test_ui_queue_progress_status_announces_only_signature_changes():
         'afterSamePercent': [base_text],
         'afterPercentChange': [base_text, changed_text],
         'afterScopeChange': [base_text, changed_text, scoped_text],
+    }
+
+
+def test_ui_queue_progress_label_aria_and_status_share_text_format():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      const read = () => ({
+        label: elements['issue-queue-progress-label'].textContent,
+        aria: elements['issue-queue-progress'].attrs['aria-valuetext'],
+        status: elements['issue-queue-progress-status'].textContent
+      });
+      renderIssueQueueProgress();
+      const normal = read();
+      state.unreviewedOnly = true;
+      renderIssueQueueProgress();
+      const scoped = read();
+      return {normal, scoped};
+    ''')
+    base = '待复核 2 / 总数 4，已确认 1，误报 1'
+    scoped = base + '，仅看待复核'
+    assert result['normal'] == {
+        'label': base,
+        'aria': base,
+        'status': '复核队列进度：' + base,
+    }
+    assert result['scoped'] == {
+        'label': scoped,
+        'aria': scoped,
+        'status': '复核队列进度：' + scoped,
     }

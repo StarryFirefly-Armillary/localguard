@@ -2451,8 +2451,8 @@
   function renderIssueQueueProgress() {
     if (typeof document === 'undefined') return;
     const progress = issueQueueProgress();
-    const valueText = `待复核 ${progress.unreviewed} / 总数 ${progress.total} · 已确认 ${progress.confirmed} · 误报 ${progress.falsePositive}`
-      + (state.unreviewedOnly ? ' · 仅看待复核' : '');
+    const valueText = `待复核 ${progress.unreviewed} / 总数 ${progress.total}，已确认 ${progress.confirmed}，误报 ${progress.falsePositive}`
+      + (state.unreviewedOnly ? '，仅看待复核' : '');
     const label = $('issue-queue-progress-label');
     if (label) label.textContent = valueText;
     const bar = $('issue-queue-progress');
