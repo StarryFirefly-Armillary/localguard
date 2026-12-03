@@ -10973,3 +10973,88 @@ def test_ui_queue_progress_csv_matches_collapsed_group_denominator():
     assert result['label'] == expected_text
     assert result['valueText'] == expected_text
     assert result['rows'][1][1] == 2
+
+
+def test_ui_review_progress_bars_render_side_by_side_with_independent_aria():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    total_line = next(line for line in html.splitlines() if 'id="issue-review-progress"' in line)
+    queue_line = next(line for line in html.splitlines() if 'id="issue-queue-progress"' in line)
+    assert '<progress' in total_line and '<progress' in queue_line
+    assert 'class="issue-review-progress"' in total_line
+    assert 'class="issue-review-progress"' in queue_line
+    assert 'aria-label="复核完成进度"' in total_line
+    assert 'aria-label="复核队列进度"' in queue_line
+    assert 'aria-valuetext="0%"' in total_line
+    assert 'aria-valuetext="待复核 0 / 总数 0 · 已确认 0 · 误报 0"' in queue_line
+    assert html.index(total_line) < html.index(queue_line)
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: 0, hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const totalProgress = makeElement('progress');
+      totalProgress.id = 'issue-review-progress';
+      totalProgress.value = 25;
+      totalProgress.attrs = {
+        role: 'progressbar', 'aria-label': '复核完成进度',
+        'aria-valuemin': '0', 'aria-valuemax': '100',
+        'aria-valuenow': '25', 'aria-valuetext': '25%'
+      };
+      const queueProgress = makeElement('progress');
+      queueProgress.id = 'issue-queue-progress';
+      elements[totalProgress.id] = totalProgress;
+      elements[queueProgress.id] = queueProgress;
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.reviews = new Map([
+        [`${'a'.repeat(32)}`, 'confirmed'], [`${'b'.repeat(32)}`, 'false_positive']
+      ]);
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      renderIssueQueueProgress();
+      return {
+        total: {value: totalProgress.value, attrs: {...totalProgress.attrs}},
+        queue: {value: queueProgress.value, attrs: {...queueProgress.attrs}}
+      };
+    ''')
+    assert result['total'] == {
+        'value': 25,
+        'attrs': {
+            'role': 'progressbar', 'aria-label': '复核完成进度',
+            'aria-valuemin': '0', 'aria-valuemax': '100',
+            'aria-valuenow': '25', 'aria-valuetext': '25%',
+        },
+    }
+    assert result['queue'] == {
+        'value': 50,
+        'attrs': {
+            'role': 'progressbar',
+            'aria-valuemin': '0', 'aria-valuemax': '100',
+            'aria-valuenow': '50',
+            'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
+        },
+    }
