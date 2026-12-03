@@ -10241,3 +10241,117 @@ def test_ui_review_queue_progress_markup_exists():
     assert 'aria-valuetext=' in line
     assert 'id="issue-queue-progress-label"' in line
     assert 'id="issue-queue-progress-percent"' in line
+
+
+def test_ui_queue_progress_export_disabled_states():
+    result = run_ui('''
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = false;
+      state.audit = {audit_id: 'audit-1', status: 'completed',
+        issues: [issue('a', 'confirmed')]};
+      const notReady = exportQueueProgressDisabled();
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'running',
+        issues: [issue('a', 'confirmed')]};
+      const active = exportQueueProgressDisabled();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      const empty = exportQueueProgressDisabled();
+      state.audit = {audit_id: 'audit-1', status: 'completed',
+        issues: [issue('a', 'confirmed')]};
+      const enabled = exportQueueProgressDisabled();
+      return {notReady, active, empty, enabled};
+    ''')
+    assert result == {'notReady': True, 'active': True, 'empty': True, 'enabled': False}
+
+
+def test_ui_queue_progress_export_csv_and_filename():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() { this.focused = true; },
+        click() { this.clicked = true; }, remove() { this.removed = true; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobParts = [];
+      let blobType = '';
+      let blobUrl = '';
+      globalThis.Blob = function Blob(parts, options) {
+        blobParts = parts;
+        blobType = options.type;
+      };
+      globalThis.URL = {
+        createObjectURL: (blob) => { blobUrl = `blob:${blobType}`; return blobUrl; },
+        revokeObjectURL: () => {}
+      };
+      let announcement = '';
+      announce = (message) => { announcement = message; };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.reviews = new Map([
+        [`${'a'.repeat(32)}`, 'confirmed'], [`${'b'.repeat(32)}`, 'false_positive']
+      ]);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      const button = document.getElementById('export-queue-progress');
+      downloadQueueProgressCsv(button);
+      return {
+        csv: blobParts[0],
+        blobType,
+        filename: document.body.anchor.download,
+        href: document.body.anchor.href,
+        blobUrl,
+        clicked: document.body.anchor.clicked,
+        removed: document.body.anchor.removed,
+        announcement,
+        focused: button.focused,
+        rows: queueProgressCsvRows()
+      };
+    ''')
+    expected_rows = [
+        ['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent'],
+        [2, 4, 2, 1, 1, 50],
+    ]
+    assert result['rows'] == expected_rows
+    assert result['csv'] == (
+        '\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n'
+        '2,4,2,1,1,50\r\n'
+    )
+    assert result['blobType'] == 'text/csv;charset=utf-8'
+    assert result['filename'] == 'localguard-audit-1-queue-progress.csv'
+    assert result['href'] == result['blobUrl']
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['announcement'] == '复核队列进度 CSV 已交给浏览器下载。'
+    assert result['focused'] is True
+
+
+def test_ui_queue_progress_export_markup_exists():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    line = next(line for line in html.splitlines() if 'id="issue-queue-progress"' in line)
+    assert 'id="export-queue-progress"' in line
+    assert 'class="button text-button"' in line
+    assert 'disabled' in line
+    assert '导出队列进度' in line

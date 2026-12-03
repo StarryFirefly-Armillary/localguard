@@ -287,6 +287,7 @@
     $('export-group-summary').disabled = exportGroupSummaryDisabled();
     $('export-group-summary-text').disabled = exportGroupSummaryTextDisabled();
     $('export-queue-list').disabled = exportQueueListDisabled();
+    $('export-queue-progress').disabled = exportQueueProgressDisabled();
     $('export-severity-progress').disabled = exportSeverityProgressDisabled();
     $('export-review-notes').disabled = exportReviewNotesDisabled();
     $('include-collapsed-groups').checked = state.includeCollapsedGroupsInCsv === true;
@@ -2448,6 +2449,36 @@
     const percent = $('issue-queue-progress-percent');
     if (percent) percent.textContent = `${progress.percent}%`;
   }
+  function queueProgressCsvFilename(auditId) {
+    return `localguard-${safeCsvToken(auditId, 'audit')}-queue-progress.csv`;
+  }
+  function queueProgressCsvRows(progress = issueQueueProgress()) {
+    return [
+      ['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent'],
+      [progress.unreviewed, progress.total, progress.reviewed, progress.confirmed,
+        progress.falsePositive, progress.percent]
+    ];
+  }
+  function queueProgressCsv() {
+    return '\ufeff' + queueProgressCsvRows().map(csvLine).join('');
+  }
+  function exportQueueProgressDisabled() {
+    return !state.ready || !state.audit?.audit_id || isActive() || !issues().length;
+  }
+  function downloadQueueProgressCsv(button) {
+    if (exportQueueProgressDisabled()) return;
+    const blob = new Blob([queueProgressCsv()], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = node('a');
+    anchor.href = url;
+    anchor.download = queueProgressCsvFilename(state.audit.audit_id);
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    announce('复核队列进度 CSV 已交给浏览器下载。');
+    if (button?.focus) button.focus({ preventScroll: true });
+  }
   function issueSeverityReviewProgress() {
     const all = issueReviewProgressItems();
     return SEVERITY_ORDER.map((level) => {
@@ -2781,6 +2812,8 @@
     updateIssueBulkCopyButton(items.length);
     const exportQueueButton = $('export-queue-list');
     if (exportQueueButton) exportQueueButton.disabled = exportQueueListDisabled();
+    const exportQueueProgressButton = $('export-queue-progress');
+    if (exportQueueProgressButton) exportQueueProgressButton.disabled = exportQueueProgressDisabled();
     const exportSeverityProgressButton = $('export-severity-progress');
     if (exportSeverityProgressButton) exportSeverityProgressButton.disabled = exportSeverityProgressDisabled();
     const exportDistributionButton = $('export-severity-distribution');
@@ -3900,6 +3933,7 @@
   $('export-group-collapse-state').addEventListener('click', (event) => downloadGroupCollapseStateCsv(event.currentTarget));
   $('export-group-summary-text').addEventListener('click', (event) => downloadGroupSummaryTextCsv(event.currentTarget));
   $('export-queue-list').addEventListener('click', (event) => downloadQueueListCsv(event.currentTarget));
+  $('export-queue-progress').addEventListener('click', (event) => downloadQueueProgressCsv(event.currentTarget));
   $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
   $('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));
   $('export-review-notes').addEventListener('click', (event) => downloadReviewNotesCsv(event.currentTarget));
