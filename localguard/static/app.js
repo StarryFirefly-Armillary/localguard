@@ -2447,6 +2447,7 @@
       percent: total ? Math.round(reviewed * 100 / total) : 0
     };
   }
+  let lastIssueQueueProgressAnnouncement = '';
   function renderIssueQueueProgress() {
     if (typeof document === 'undefined') return;
     const progress = issueQueueProgress();
@@ -2467,6 +2468,15 @@
     }
     const percent = $('issue-queue-progress-percent');
     if (percent) percent.textContent = `${progress.percent}%`;
+    const status = $('issue-queue-progress-status');
+    if (status) {
+      const signature = `${state.audit?.audit_id || ''}|${progress.percent}|${state.unreviewedOnly ? '1' : '0'}`;
+      if (signature !== lastIssueQueueProgressAnnouncement) {
+        status.textContent = `复核队列进度：待复核 ${progress.unreviewed} / 总数 ${progress.total}，已确认 ${progress.confirmed}，误报 ${progress.falsePositive}`
+          + (state.unreviewedOnly ? '，仅看待复核' : '');
+        lastIssueQueueProgressAnnouncement = signature;
+      }
+    }
   }
   function queueProgressCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-queue-progress.csv`;

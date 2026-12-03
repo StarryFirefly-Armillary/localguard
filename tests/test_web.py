@@ -11400,3 +11400,88 @@ def test_ui_queue_progress_csv_export_is_read_only_and_restores_focus():
     assert result['clicked'] is True
     assert result['removed'] is True
     assert result['announcement'] == '复核队列进度 CSV 已交给浏览器下载。'
+
+
+def test_ui_queue_progress_status_announces_only_signature_changes():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    status_line = next(line for line in html.splitlines() if 'id="issue-queue-progress-status"' in line)
+    assert 'role="status"' in status_line
+    assert 'aria-live="polite"' in status_line
+    assert 'aria-atomic="true"' in status_line
+    assert 'visually-hidden' in status_line
+
+    result = run_ui('''
+      const elements = {};
+      const writes = [];
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const status = makeElement('span');
+      status.id = 'issue-queue-progress-status';
+      Object.defineProperty(status, 'textContent', {
+        get() { return this._text || ''; },
+        set(value) { this._text = value; writes.push(value); }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (id === status.id) return status;
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+
+      renderIssueQueueProgress();
+      const afterFirst = [...writes];
+      renderIssueQueueProgress();
+      const afterRepeat = [...writes];
+
+      state.audit.issues[0].review = 'unreviewed';
+      state.audit.issues[2].review = 'confirmed';
+      renderIssueQueueProgress();
+      const afterSamePercent = [...writes];
+
+      state.audit.issues[3].review = 'confirmed';
+      renderIssueQueueProgress();
+      const afterPercentChange = [...writes];
+
+      state.unreviewedOnly = true;
+      renderIssueQueueProgress();
+      const afterScopeChange = [...writes];
+
+      return {
+        afterFirst, afterRepeat, afterSamePercent,
+        afterPercentChange, afterScopeChange
+      };
+    ''')
+    base_text = '复核队列进度：待复核 2 / 总数 4，已确认 1，误报 1'
+    changed_text = '复核队列进度：待复核 1 / 总数 4，已确认 2，误报 1'
+    scoped_text = changed_text + '，仅看待复核'
+    assert result == {
+        'afterFirst': [base_text],
+        'afterRepeat': [base_text],
+        'afterSamePercent': [base_text],
+        'afterPercentChange': [base_text, changed_text],
+        'afterScopeChange': [base_text, changed_text, scoped_text],
+    }
