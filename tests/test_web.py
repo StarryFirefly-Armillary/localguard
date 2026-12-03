@@ -9902,3 +9902,50 @@ def test_ui_group_summary_text_csv_exports_latest_recomputed_text():
     assert result['rows'] == [['summary'], [result['latest']]]
     assert result['csv'] == '\ufeffsummary\r\n' + result['latest'] + '\r\n'
     assert result['containsOld'] is False
+
+
+def test_ui_group_summary_text_csv_escapes_formula_injection():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        checked: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, focus() {}, click() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const injection = "=cmd|'/c calc'!A1";
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [{
+        id: 'a'.repeat(32), title: injection, severity: 'high',
+        review: 'unreviewed', category: 'other',
+        locations: [{path: injection, line: '11'}]
+      }]};
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.groupSummaryText = '';
+      updateIssueGroupSummary();
+      const summary = state.groupSummaryText;
+      state.groupSummaryText = injection;
+      const csv = groupSummaryTextCsv();
+      return {summary, csv, rows: groupSummaryTextCsvRows()};
+    ''')
+    assert result['summary'].startswith('分组 1')
+    assert '=cmd' not in result['summary']
+    assert result['rows'] == [['summary'], ["=cmd|'/c calc'!A1"]]
+    assert result['csv'] == "\ufeffsummary\r\n'=cmd|'/c calc'!A1\r\n"
