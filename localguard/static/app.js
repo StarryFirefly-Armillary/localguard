@@ -1010,6 +1010,10 @@
       if (severitySeq === state.severityCountsSeq) {
         renderSeverityFilterCounts();
         renderIssueQueueProgress();
+        if (typeof document !== 'undefined') {
+          const exportQueueProgressButton = $('export-queue-progress');
+          if (exportQueueProgressButton) exportQueueProgressButton.disabled = exportQueueProgressDisabled();
+        }
         const groupMode = issueGroupMode();
         updateIssueGroupBulkButtons(groupMode === 'flat' ? [] : groupIssuesBy(visibleIssues(), groupMode));
       }

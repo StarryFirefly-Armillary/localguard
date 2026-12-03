@@ -11127,3 +11127,89 @@ def test_ui_queue_progress_export_requires_audit_id_and_filename_fallback():
         'announcement': '',
         'focused': False,
     }
+
+
+def test_ui_queue_progress_export_button_syncs_after_poll_audit():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const renderAuditStub = () => {};
+      renderAudit = renderAuditStub;
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review: 'unreviewed', category: 'other'});
+      const freshData = () => ({audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('a'), issue('b')]});
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.reviews = new Map();
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      const button = document.getElementById('export-queue-progress');
+      button.disabled = exportQueueProgressDisabled();
+      const before = button.disabled;
+      tool = async () => freshData();
+      await pollAudit(0);
+      const after = button.disabled;
+      const computedAfter = exportQueueProgressDisabled();
+
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      button.disabled = true;
+      let resolveOld;
+      const oldPromise = new Promise((resolve) => { resolveOld = resolve; });
+      let calls = 0;
+      tool = async () => {
+        calls += 1;
+        return calls === 1 ? oldPromise : freshData();
+      };
+      const oldPoll = pollAudit(0);
+      const newPoll = pollAudit(0);
+      await newPoll;
+      const afterNew = button.disabled;
+      resolveOld({audit_id: 'audit-1', status: 'completed', progress: 100, issues: []});
+      await oldPoll;
+      return {
+        before, after, computedAfter, afterNew,
+        afterStale: button.disabled, count: state.audit.issues.length,
+        seq: state.severityCountsSeq
+      };
+    })();
+    ''')
+    assert result == {
+        'before': True,
+        'after': False,
+        'computedAfter': False,
+        'afterNew': False,
+        'afterStale': False,
+        'count': 2,
+        'seq': 2,
+    }
