@@ -9846,3 +9846,59 @@ def test_ui_severity_badges_refresh_after_audit_adoption():
         'renderSnapshots': [expected],
         'badges': ['0', '2', '1', '0', '0', '0'],
     }
+
+
+def test_ui_group_summary_text_csv_exports_latest_recomputed_text():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        checked: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, focus() {},
+        click() {}, setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let csvParts = [];
+      globalThis.Blob = function Blob(parts) { csvParts = parts; };
+      globalThis.URL = {createObjectURL: () => 'blob:summary', revokeObjectURL: () => {}};
+      announce = () => {};
+      const issue = (id, path, severity) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity, review: 'unreviewed', category: 'other', locations: [{path, line: '11'}]});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'src/a.py', 'high'), issue('b', 'src/a.py', 'medium')
+      ]};
+      state.reviews = new Map([[`${'b'.repeat(32)}`, 'confirmed']]);
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      state.groupSummaryText = '旧摘要';
+      updateIssueGroupSummary();
+      const latest = state.groupSummaryText;
+      downloadGroupSummaryTextCsv();
+      return {
+        latest,
+        csv: csvParts[0],
+        rows: groupSummaryTextCsvRows(),
+        containsOld: csvParts[0].includes('旧摘要')
+      };
+    ''')
+    assert result['latest'].startswith('分组 1')
+    assert result['latest'] != '旧摘要'
+    assert result['rows'] == [['summary'], [result['latest']]]
+    assert result['csv'] == '\ufeffsummary\r\n' + result['latest'] + '\r\n'
+    assert result['containsOld'] is False
