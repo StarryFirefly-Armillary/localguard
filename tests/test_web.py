@@ -10416,3 +10416,158 @@ def test_ui_queue_progress_excludes_collapsed_groups():
     expected_text = '待复核 1 / 总数 2 · 已确认 1 · 误报 0'
     assert result['label'] == expected_text
     assert result['valueText'] == expected_text
+
+
+def test_ui_queue_progress_refreshes_after_poll_audit():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', category: 'other', review});
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.reviews = new Map([
+        [`${'a'.repeat(32)}`, 'confirmed'], [`${'b'.repeat(32)}`, 'false_positive']
+      ]);
+      tool = async () => ({
+        audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('a', 'confirmed'), issue('b', 'false_positive'),
+          issue('c', 'unreviewed'), issue('d', 'unreviewed')]
+      });
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      const snapshots = [];
+      const originalRenderQueueProgress = renderIssueQueueProgress;
+      renderIssueQueueProgress = () => {
+        snapshots.push(issueQueueProgress());
+        originalRenderQueueProgress();
+      };
+      await pollAudit(0);
+      return {
+        snapshots,
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext'],
+        count: state.audit.issues.length,
+        seq: state.severityCountsSeq
+      };
+    })();
+    ''')
+    expected = {
+        'unreviewed': 2, 'total': 4, 'reviewed': 2,
+        'confirmed': 1, 'falsePositive': 1, 'percent': 50,
+    }
+    expected_text = '待复核 2 / 总数 4 · 已确认 1 · 误报 1'
+    assert result == {
+        'snapshots': [expected], 'label': expected_text, 'valueText': expected_text,
+        'count': 4, 'seq': 1,
+    }
+
+
+def test_ui_queue_progress_poll_audit_ignores_stale_response():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', category: 'other', review});
+      state.audit = {audit_id: 'audit-1', status: 'running', issues: []};
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.reviews = new Map([[`${'a'.repeat(32)}`, 'confirmed']]);
+      let resolveOld;
+      const oldPromise = new Promise((resolve) => { resolveOld = resolve; });
+      let calls = 0;
+      tool = async () => {
+        calls += 1;
+        if (calls === 1) return oldPromise;
+        return {audit_id: 'audit-1', status: 'completed', progress: 100,
+          issues: [issue('a', 'confirmed')]};
+      };
+      renderAudit = () => {};
+      alertIn = () => {};
+      schedulePoll = () => {};
+      announce = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      renderSeverityFilterCounts = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      const snapshots = [];
+      const originalRenderQueueProgress = renderIssueQueueProgress;
+      renderIssueQueueProgress = () => {
+        snapshots.push(issueQueueProgress());
+        originalRenderQueueProgress();
+      };
+      const oldPoll = pollAudit(0);
+      const newPoll = pollAudit(0);
+      await newPoll;
+      resolveOld({audit_id: 'audit-1', status: 'completed', progress: 100,
+        issues: [issue('b', 'unreviewed'), issue('c', 'unreviewed')]});
+      await oldPoll;
+      return {
+        snapshots,
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext'],
+        count: state.audit.issues.length,
+        seq: state.severityCountsSeq
+      };
+    })();
+    ''')
+    expected = {
+        'unreviewed': 0, 'total': 1, 'reviewed': 1,
+        'confirmed': 1, 'falsePositive': 0, 'percent': 100,
+    }
+    expected_text = '待复核 0 / 总数 1 · 已确认 1 · 误报 0'
+    assert result == {
+        'snapshots': [expected], 'label': expected_text, 'valueText': expected_text,
+        'count': 1, 'seq': 2,
+    }

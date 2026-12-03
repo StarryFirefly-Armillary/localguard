@@ -1009,6 +1009,7 @@
       renderAudit();
       if (severitySeq === state.severityCountsSeq) {
         renderSeverityFilterCounts();
+        renderIssueQueueProgress();
         const groupMode = issueGroupMode();
         updateIssueGroupBulkButtons(groupMode === 'flat' ? [] : groupIssuesBy(visibleIssues(), groupMode));
       }
@@ -2431,6 +2432,7 @@
     };
   }
   function renderIssueQueueProgress() {
+    if (typeof document === 'undefined') return;
     const progress = issueQueueProgress();
     const valueText = `待复核 ${progress.unreviewed} / 总数 ${progress.total} · 已确认 ${progress.confirmed} · 误报 ${progress.falsePositive}`;
     const label = $('issue-queue-progress-label');
