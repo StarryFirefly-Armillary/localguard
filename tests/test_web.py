@@ -10912,3 +10912,64 @@ def test_ui_queue_progress_ignores_inflight_poll_after_audit_adoption():
         'count': 4,
         'seq': 2,
     }
+
+
+def test_ui_queue_progress_csv_matches_collapsed_group_denominator():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, path, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other',
+        locations: [{path, line: '11'}]});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'src/a.py', 'unreviewed'),
+        issue('b', 'src/a.py', 'unreviewed'),
+        issue('c', 'src/b.py', 'confirmed'),
+        issue('d', 'src/b.py', 'unreviewed')
+      ]};
+      state.reviews = new Map([[`${'c'.repeat(32)}`, 'confirmed']]);
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.unreviewedOnly = false;
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      renderIssueQueueProgress();
+      return {
+        rows: queueProgressCsvRows(),
+        csv: queueProgressCsv(),
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext']
+      };
+    ''')
+    expected_rows = [
+        ['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent'],
+        [1, 2, 1, 1, 0, 50],
+    ]
+    expected_text = '待复核 1 / 总数 2 · 已确认 1 · 误报 0'
+    assert result['rows'] == expected_rows
+    assert result['csv'] == (
+        '\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n'
+        '1,2,1,1,0,50\r\n'
+    )
+    assert result['label'] == expected_text
+    assert result['valueText'] == expected_text
+    assert result['rows'][1][1] == 2
