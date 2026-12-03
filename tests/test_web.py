@@ -10773,3 +10773,125 @@ def test_ui_queue_progress_shortcut_parse_guard_and_focus_restore():
     }
     for key in ('notReady', 'active', 'empty', 'input', 'outside'):
         assert result[key] == {'handled': False, 'prevented': False, 'objectUrls': 1}
+
+
+def test_ui_queue_progress_ignores_inflight_poll_after_audit_adoption():
+    result = run_ui('''return (async () => {
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        checked: false, indeterminate: false, scrollTop: 0,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, focus() {}, click() {},
+        addEventListener() {}, querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      loadReviewSummary = () => {};
+      updateControls = () => {};
+      announce = () => {};
+      populateFindingFilters = () => {};
+      renderIssuePaginationNav = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      saveIssueGroupState = () => {};
+      saveIssueFilterState = () => {};
+      renderSeverityReviewProgress = () => {};
+      renderSeverityFilterCounts = () => {};
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      state.ready = true;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-old', status: 'running',
+        issues: [issue('old', 'unreviewed')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.issueSignature = '';
+      state.issuePageSignature = '';
+      let resolveOld;
+      const oldResponse = new Promise((resolve) => { resolveOld = resolve; });
+      tool = async () => oldResponse;
+      const oldPoll = pollAudit(state.pollEpoch);
+      const snapshots = [];
+      const originalRenderQueueProgress = renderIssueQueueProgress;
+      renderIssueQueueProgress = () => {
+        snapshots.push(issueQueueProgress());
+        originalRenderQueueProgress();
+      };
+      pollAudit = () => {};
+      adoptAudit({
+        audit_id: 'audit-new', status: 'completed',
+        issues: [issue('a', 'confirmed'), issue('b', 'false_positive'),
+          issue('c', 'unreviewed'), issue('d', 'unreviewed')]
+      });
+      const afterAdopt = {
+        snapshots: [...snapshots],
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext']
+      };
+      resolveOld({audit_id: 'audit-old', status: 'completed', progress: 100,
+        issues: [issue('old-a', 'unreviewed'), issue('old-b', 'unreviewed')]});
+      await oldPoll;
+      return {
+        afterAdopt,
+        snapshots,
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext'],
+        auditId: state.audit.audit_id,
+        count: state.audit.issues.length,
+        seq: state.severityCountsSeq
+      };
+    })();
+    ''')
+    expected_progress = {
+        'unreviewed': 2, 'total': 4, 'reviewed': 2,
+        'confirmed': 1, 'falsePositive': 1, 'percent': 50,
+    }
+    expected_text = '待复核 2 / 总数 4 · 已确认 1 · 误报 1'
+    assert result['afterAdopt'] == {
+        'snapshots': [expected_progress], 'label': expected_text, 'valueText': expected_text,
+    }
+    assert result == {
+        'afterAdopt': {
+            'snapshots': [expected_progress], 'label': expected_text, 'valueText': expected_text,
+        },
+        'snapshots': [expected_progress],
+        'label': expected_text,
+        'valueText': expected_text,
+        'auditId': 'audit-new',
+        'count': 4,
+        'seq': 2,
+    }
