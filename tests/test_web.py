@@ -10083,3 +10083,76 @@ def test_ui_collapsed_badge_reflects_groups_after_audit_adoption():
             'collapseDisabled': False, 'expandDisabled': False,
         },
     }
+
+
+def test_ui_severity_badges_refresh_after_audit_adoption_with_critical_counts():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        querySelectorAll: () => [],
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      updateControls = () => {};
+      announce = () => {};
+      const issue = (id, severity) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity, review: 'unreviewed', category: 'other'});
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-old', status: 'completed', issues: [issue('a', 'low')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      const renderSnapshots = [];
+      renderIssues = () => {
+        renderSeverityFilterCounts();
+        renderSnapshots.push(issueSeverityFilterCounts());
+      };
+      adoptAudit({
+        audit_id: 'audit-new', status: 'completed',
+        issues: [issue('b', 'critical'), issue('c', 'critical'), issue('d', 'medium')]
+      });
+      return {
+        renderSnapshots,
+        badges: ['critical', 'high', 'medium', 'low', 'info', 'unknown'].map((level) =>
+          elements[`severity-count-${level}`].textContent)
+      };
+    ''')
+    expected = {
+        'critical': 2, 'high': 0, 'medium': 1, 'low': 0, 'info': 0, 'unknown': 0,
+    }
+    assert result == {
+        'renderSnapshots': [expected],
+        'badges': ['2', '0', '1', '0', '0', '0'],
+    }
