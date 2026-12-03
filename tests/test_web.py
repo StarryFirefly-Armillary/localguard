@@ -9707,3 +9707,69 @@ def test_ui_render_issues_severity_badges_are_synchronous():
     assert 'await ' not in segment
     assert 'async ' not in segment.split('\n', 1)[0]
     assert run_ui('return renderIssues.constructor.name;') == 'Function'
+
+
+def test_ui_severity_filter_pressed_state_restored_after_audit_switch():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const buttons = ['critical', 'high', 'medium', 'low', 'info', 'unknown'].map((severity) => ({
+        ...makeElement('button'), dataset: {severity}
+      }));
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            if (id === 'severity-filters') {
+              elements[id].querySelectorAll = () => buttons;
+            }
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      clearIssueGroupState = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = (auditId) => auditId === 'audit-with-high' ? {
+        severity: 'high', review: 'all', triage: 'all', rule_id: 'all', scanner: 'all',
+        sort: 'risk', search: '', unreviewedOnly: false, mode: 'flat', groupSummary: ''
+      } : null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      announce = () => {};
+      state.audit = {audit_id: 'audit-old', status: 'completed', issues: []};
+      state.severity = 'low';
+      adoptAudit({audit_id: 'audit-with-high', status: 'completed', issues: []});
+      return {
+        severity: state.severity,
+        pressed: Object.fromEntries(buttons.map((button) => [button.dataset.severity,
+          button.getAttribute('aria-pressed')]))
+      };
+    ''')
+    assert result == {
+        'severity': 'high',
+        'pressed': {
+            'critical': 'false', 'high': 'true', 'medium': 'false', 'low': 'false',
+            'info': 'false', 'unknown': 'false',
+        },
+    }
