@@ -10355,3 +10355,64 @@ def test_ui_queue_progress_export_markup_exists():
     assert 'class="button text-button"' in line
     assert 'disabled' in line
     assert '导出队列进度' in line
+
+
+def test_ui_queue_progress_excludes_collapsed_groups():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, focus() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, path, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other',
+        locations: [{path, line: '11'}]});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'src/a.py', 'unreviewed'),
+        issue('b', 'src/a.py', 'unreviewed'),
+        issue('c', 'src/b.py', 'confirmed'),
+        issue('d', 'src/b.py', 'unreviewed')
+      ]};
+      state.reviews = new Map([[`${'c'.repeat(32)}`, 'confirmed']]);
+      state.severity = 'all';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set();
+      const before = issueQueueProgress();
+      state.issueCollapsedGroups = new Set(['file:src/a.py']);
+      const after = issueQueueProgress();
+      renderIssueQueueProgress();
+      return {
+        before,
+        after,
+        label: elements['issue-queue-progress-label'].textContent,
+        valueText: elements['issue-queue-progress'].attrs['aria-valuetext']
+      };
+    ''')
+    assert result['before'] == {
+        'unreviewed': 3, 'total': 4, 'reviewed': 1,
+        'confirmed': 1, 'falsePositive': 0, 'percent': 25,
+    }
+    assert result['after'] == {
+        'unreviewed': 1, 'total': 2, 'reviewed': 1,
+        'confirmed': 1, 'falsePositive': 0, 'percent': 50,
+    }
+    expected_text = '待复核 1 / 总数 2 · 已确认 1 · 误报 0'
+    assert result['label'] == expected_text
+    assert result['valueText'] == expected_text
