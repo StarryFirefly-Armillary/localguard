@@ -9697,3 +9697,13 @@ def test_ui_severity_badge_counts_ignore_unreviewed_only_toggle():
         'critical': 0, 'high': 2, 'medium': 1, 'low': 1, 'info': 0, 'unknown': 0,
     }
     assert result == {'before': expected, 'after': expected, 'visible': 2}
+
+
+def test_ui_render_issues_severity_badges_are_synchronous():
+    source = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+    start = source.index('  function renderIssues(options = {}) {')
+    call = source.index('    renderSeverityFilterCounts();', start)
+    segment = source[start:call]
+    assert 'await ' not in segment
+    assert 'async ' not in segment.split('\n', 1)[0]
+    assert run_ui('return renderIssues.constructor.name;') == 'Function'

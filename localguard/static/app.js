@@ -2761,6 +2761,8 @@
     const sortSelect = $('issue-sort');
     if (sortSelect) sortSelect.value = issueSortMode();
     updateIssueGroupSummary();
+    // renderIssues is synchronous: no asynchronous gap exists between the filter/sort
+    // state reads and this count refresh, so async audit responses cannot interleave here.
     renderSeverityFilterCounts();
     if (!options.skipPersist) {
       saveIssueGroupState();
