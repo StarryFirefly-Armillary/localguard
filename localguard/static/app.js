@@ -2203,6 +2203,18 @@
     downloadGroupSummaryTextCsv(button || undefined);
     return true;
   }
+  function queueProgressShortcutFromEvent(event) {
+    if (!event || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;
+    return String(event.key || '').toLowerCase() === 'q';
+  }
+  function handleIssueQueueProgressShortcut(event) {
+    if (!queueProgressShortcutFromEvent(event) || !issuePanelKeyboardTarget()) return false;
+    if (exportQueueProgressDisabled()) return false;
+    event.preventDefault();
+    const button = $('export-queue-progress');
+    downloadQueueProgressCsv(button || undefined);
+    return true;
+  }
   function issueCollapsedGroupBadgeState(groups = [], mode = issueGroupMode()) {
     const total = groups.length;
     const collapsed = mode === 'flat' ? 0
@@ -3796,6 +3808,7 @@
   });
   document.addEventListener('keydown', handleIssueGroupShortcut);
   document.addEventListener('keydown', handleIssueGroupSummaryShortcut);
+  document.addEventListener('keydown', handleIssueQueueProgressShortcut);
   $('issue-collapse-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));
   $('issue-expand-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));
   $('issue-collapsed-badge').addEventListener('click', (event) => {

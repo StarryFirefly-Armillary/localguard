@@ -10667,3 +10667,109 @@ def test_ui_queue_progress_refreshes_after_audit_adoption():
         'snapshots': [expected], 'label': expected_text,
         'valueText': expected_text, 'count': 4,
     }
+
+
+def test_ui_queue_progress_shortcut_parse_guard_and_focus_restore():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        focused: false, dataset: {}, attrs: {}, className: '', options: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, click() {}, focus() { this.focused = true; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const makeEvent = (props) => Object.assign({
+        ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, key: '',
+        preventDefault() { this.prevented = true; }
+      }, props);
+      const parsed = {
+        lower: queueProgressShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'q'})),
+        upper: queueProgressShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 'Q'})),
+        noShift: queueProgressShortcutFromEvent(makeEvent({ctrlKey: true, key: 'q'})),
+        withAlt: queueProgressShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, altKey: true, key: 'q'})),
+        otherKey: queueProgressShortcutFromEvent(makeEvent({ctrlKey: true, shiftKey: true, key: 's'}))
+      };
+      const panelButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => ({})};
+      const panelInput = {tagName: 'INPUT', isContentEditable: false, closest: () => ({})};
+      const outsideButton = {tagName: 'BUTTON', isContentEditable: false, closest: () => null};
+      globalThis.document = {
+        activeElement: panelButton,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let objectUrls = 0;
+      globalThis.Blob = function Blob() {};
+      globalThis.URL = {createObjectURL: () => { objectUrls += 1; return 'blob:queue'; }, revokeObjectURL: () => {}};
+      announce = () => {};
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'unreviewed')
+      ]};
+      state.reviews = new Map([[`${'a'.repeat(32)}`, 'confirmed']]);
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      const event = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const success = {
+        handled: handleIssueQueueProgressShortcut(event),
+        prevented: Boolean(event.prevented),
+        objectUrls,
+        focused: elements['export-queue-progress'].focused,
+        filename: document.body.anchor?.download
+      };
+      state.ready = false;
+      const notReadyEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const notReady = {
+        handled: handleIssueQueueProgressShortcut(notReadyEvent),
+        prevented: Boolean(notReadyEvent.prevented), objectUrls
+      };
+      state.ready = true;
+      state.audit.status = 'running';
+      const activeEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const active = {
+        handled: handleIssueQueueProgressShortcut(activeEvent),
+        prevented: Boolean(activeEvent.prevented), objectUrls
+      };
+      state.audit.status = 'completed';
+      state.audit.issues = [];
+      const emptyEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const empty = {
+        handled: handleIssueQueueProgressShortcut(emptyEvent),
+        prevented: Boolean(emptyEvent.prevented), objectUrls
+      };
+      state.audit.issues = [issue('a', 'confirmed'), issue('b', 'unreviewed')];
+      document.activeElement = panelInput;
+      const inputEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const input = {
+        handled: handleIssueQueueProgressShortcut(inputEvent),
+        prevented: Boolean(inputEvent.prevented), objectUrls
+      };
+      document.activeElement = outsideButton;
+      const outsideEvent = makeEvent({ctrlKey: true, shiftKey: true, key: 'q'});
+      const outside = {
+        handled: handleIssueQueueProgressShortcut(outsideEvent),
+        prevented: Boolean(outsideEvent.prevented), objectUrls
+      };
+      return {parsed, success, notReady, active, empty, input, outside};
+    ''')
+    assert result['parsed'] == {
+        'lower': True, 'upper': True, 'noShift': False,
+        'withAlt': False, 'otherKey': False,
+    }
+    assert result['success'] == {
+        'handled': True, 'prevented': True, 'objectUrls': 1,
+        'focused': True, 'filename': 'localguard-audit-1-queue-progress.csv',
+    }
+    for key in ('notReady', 'active', 'empty', 'input', 'outside'):
+        assert result[key] == {'handled': False, 'prevented': False, 'objectUrls': 1}
