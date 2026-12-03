@@ -10211,7 +10211,15 @@ def test_ui_review_queue_progress_helper_and_render():
         percent: elements['issue-queue-progress-percent'].textContent,
         attrs: {...elements['issue-queue-progress'].attrs}
       };
-      return {before, afterToggle, initialRender, toggledRender};
+      state.unreviewedOnly = false;
+      renderIssueQueueProgress();
+      const restoredRender = {
+        label: elements['issue-queue-progress-label'].textContent,
+        value: elements['issue-queue-progress'].value,
+        percent: elements['issue-queue-progress-percent'].textContent,
+        attrs: {...elements['issue-queue-progress'].attrs}
+      };
+      return {before, afterToggle, initialRender, toggledRender, restoredRender};
     ''')
     expected = {
         'unreviewed': 2, 'total': 4, 'reviewed': 2,
@@ -10227,10 +10235,19 @@ def test_ui_review_queue_progress_helper_and_render():
             'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
         },
     }
+    expected_toggled_render = {
+        **expected_render,
+        'label': expected_render['label'] + ' · 仅看待复核',
+        'attrs': {
+            **expected_render['attrs'],
+            'aria-valuetext': expected_render['attrs']['aria-valuetext'] + ' · 仅看待复核',
+        },
+    }
     assert result['before'] == expected
     assert result['afterToggle'] == expected
     assert result['initialRender'] == expected_render
-    assert result['toggledRender'] == expected_render
+    assert result['toggledRender'] == expected_toggled_render
+    assert result['restoredRender'] == expected_render
 
 
 def test_ui_review_queue_progress_markup_exists():
