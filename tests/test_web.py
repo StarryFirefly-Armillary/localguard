@@ -11058,3 +11058,72 @@ def test_ui_review_progress_bars_render_side_by_side_with_independent_aria():
             'aria-valuetext': '待复核 2 / 总数 4 · 已确认 1 · 误报 1',
         },
     }
+
+
+def test_ui_queue_progress_export_requires_audit_id_and_filename_fallback():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() {}, click() { this.clicked = true; },
+        focus() { this.focused = true; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let objectUrls = 0;
+      let blobs = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => { objectUrls += 1; return 'blob:queue'; }, revokeObjectURL: () => {}};
+      let announcement = '';
+      announce = (message) => { announcement = message; };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review: 'unreviewed', category: 'other'});
+      state.ready = true;
+      state.audit = {audit_id: '', status: 'completed', issues: [issue('a')]};
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      const button = document.getElementById('export-queue-progress');
+      const disabled = exportQueueProgressDisabled();
+      downloadQueueProgressCsv(button);
+      return {
+        filenames: {
+          empty: queueProgressCsvFilename(''),
+          whitespace: queueProgressCsvFilename('   '),
+          valid: queueProgressCsvFilename('audit-1')
+        },
+        disabled,
+        objectUrls,
+        blobs,
+        anchor: Boolean(document.body.anchor),
+        announcement,
+        focused: button.focused
+      };
+    ''')
+    assert result == {
+        'filenames': {
+            'empty': 'localguard-audit-queue-progress.csv',
+            'whitespace': 'localguard-audit-queue-progress.csv',
+            'valid': 'localguard-audit-1-queue-progress.csv',
+        },
+        'disabled': True,
+        'objectUrls': 0,
+        'blobs': 0,
+        'anchor': False,
+        'announcement': '',
+        'focused': False,
+    }
