@@ -11279,3 +11279,124 @@ def test_ui_queue_progress_shortcut_without_export_button_does_not_restore_focus
         'focusCalls': 0,
         'announcement': '复核队列进度 CSV 已交给浏览器下载。',
     }
+
+
+def test_ui_queue_progress_csv_export_is_read_only_and_restores_focus():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, remove() { this.removed = true; }, click() { this.clicked = true; },
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: {append(anchor) { document.body.anchor = anchor; }},
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+            elements[id].value = id.includes('search') ? '' : 'all';
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let blobs = 0;
+      let objectUrls = 0;
+      globalThis.Blob = function Blob() { blobs += 1; };
+      globalThis.URL = {createObjectURL: () => { objectUrls += 1; return 'blob:queue'; }, revokeObjectURL: () => {}};
+      let announcement = '';
+      announce = (message) => { announcement = message; };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review, category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [
+        issue('a', 'confirmed'), issue('b', 'false_positive'),
+        issue('c', 'unreviewed'), issue('d', 'unreviewed')
+      ]};
+      state.reviews = new Map([
+        [`${'a'.repeat(32)}`, 'confirmed'], [`${'b'.repeat(32)}`, 'false_positive']
+      ]);
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      state.selectedIssues = new Set();
+      state.issueCollapsedGroups = new Set();
+      const button = document.getElementById('export-queue-progress');
+      button.disabled = exportQueueProgressDisabled();
+      const snapshot = () => ({
+        audit: {
+          audit_id: state.audit.audit_id,
+          status: state.audit.status,
+          issues: state.audit.issues.map((item) => ({...item}))
+        },
+        issueCount: state.audit.issues.length,
+        progress: issueQueueProgress(),
+        buttonDisabled: button.disabled,
+        ready: state.ready,
+        severity: state.severity,
+        groupMode: state.issueGroupMode,
+        unreviewedOnly: state.unreviewedOnly,
+        selectedCount: state.selectedIssues.size,
+        collapsedCount: state.issueCollapsedGroups.size
+      });
+      const before = snapshot();
+      downloadQueueProgressCsv(button);
+      const after = snapshot();
+      return {
+        unchanged: JSON.stringify(before) === JSON.stringify(after),
+        before,
+        after,
+        blobs,
+        objectUrls,
+        focused: button.focused,
+        focusOptions: button.focusOptions,
+        filename: document.body.anchor?.download,
+        clicked: Boolean(document.body.anchor?.clicked),
+        removed: Boolean(document.body.anchor?.removed),
+        announcement
+      };
+    ''')
+    assert result['unchanged'] is True
+    assert result['before'] == result['after'] == {
+        'audit': {
+            'audit_id': 'audit-1',
+            'status': 'completed',
+            'issues': [
+                {'id': 'a' * 32, 'title': 'Finding a', 'severity': 'high', 'review': 'confirmed',
+                 'category': 'other', 'locations': [{'path': 'src/a.py', 'line': '11'}]},
+                {'id': 'b' * 32, 'title': 'Finding b', 'severity': 'high', 'review': 'false_positive',
+                 'category': 'other', 'locations': [{'path': 'src/b.py', 'line': '11'}]},
+                {'id': 'c' * 32, 'title': 'Finding c', 'severity': 'high', 'review': 'unreviewed',
+                 'category': 'other', 'locations': [{'path': 'src/c.py', 'line': '11'}]},
+                {'id': 'd' * 32, 'title': 'Finding d', 'severity': 'high', 'review': 'unreviewed',
+                 'category': 'other', 'locations': [{'path': 'src/d.py', 'line': '11'}]},
+            ],
+        },
+        'issueCount': 4,
+        'progress': {
+            'unreviewed': 2, 'total': 4, 'reviewed': 2,
+            'confirmed': 1, 'falsePositive': 1, 'percent': 50,
+        },
+        'buttonDisabled': False,
+        'ready': True,
+        'severity': 'all',
+        'groupMode': 'flat',
+        'unreviewedOnly': False,
+        'selectedCount': 0,
+        'collapsedCount': 0,
+    }
+    assert result['blobs'] == 1
+    assert result['objectUrls'] == 1
+    assert result['focused'] is True
+    assert result['focusOptions'] == {'preventScroll': True}
+    assert result['filename'] == 'localguard-audit-1-queue-progress.csv'
+    assert result['clicked'] is True
+    assert result['removed'] is True
+    assert result['announcement'] == '复核队列进度 CSV 已交给浏览器下载。'
