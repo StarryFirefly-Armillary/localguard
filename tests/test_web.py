@@ -11740,3 +11740,90 @@ def test_ui_jump_next_unreviewed_shortcut_parse_guard_and_focus():
     assert result['targetScrollOptions'] == {
         'block': 'center', 'inline': 'nearest', 'behavior': 'auto',
     }
+
+
+def test_ui_jump_next_unreviewed_cycles_and_wraps():
+    result = run_ui('''
+      const elements = {};
+      const focusOrder = [];
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {},
+        focus(options) {
+          this.focused = true;
+          this.focusOptions = options;
+          focusOrder.push(this.dataset.focusKey);
+        },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review_status) => ({id: id.repeat(32), title: `Finding ${id}`,
+        review_status, severity: 'high', category: 'other'});
+      const reviewed = issue('a', 'confirmed');
+      const pending = [issue('b', 'unreviewed'), issue('c', 'unreviewed'), issue('d', 'unreviewed')];
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [reviewed, ...pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issuePanelKeyboardTarget = () => true;
+      jumpNextUnreviewedDisabled = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const targets = pending.map((item) => {
+        const target = makeElement('input');
+        target.dataset.focusKey = `select:${item.id}`;
+        return target;
+      });
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? targets : [];
+      const clicked = [
+        jumpToNextUnreviewed(),
+        jumpToNextUnreviewed(),
+        jumpToNextUnreviewed(),
+        jumpToNextUnreviewed()
+      ];
+      const clickedSelection = state.selectedIssue;
+      const clickedOrder = [...focusOrder];
+      const shortcutEvent = {
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'N',
+        preventDefault() { this.prevented = true; }
+      };
+      const shortcutHandled = handleJumpNextUnreviewedShortcut(shortcutEvent);
+      return {
+        clicked,
+        clickedSelection,
+        clickedOrder,
+        order: [...focusOrder],
+        shortcutHandled,
+        shortcutPrevented: Boolean(shortcutEvent.prevented),
+        shortcutSelection: state.selectedIssue,
+        focusOptions: targets[0].focusOptions,
+        scrollOptions: targets[0].scrollOptions
+      };
+    ''')
+    ids = ['b' * 32, 'c' * 32, 'd' * 32]
+    assert result['clicked'] == [True, True, True, True]
+    assert result['clickedSelection'] == ids[0]
+    assert result['clickedOrder'] == [f'select:{issue_id}' for issue_id in ids + [ids[0]]]
+    assert result['shortcutHandled'] is True
+    assert result['shortcutPrevented'] is True
+    assert result['shortcutSelection'] == ids[1]
+    assert result['order'] == [f'select:{issue_id}' for issue_id in ids + [ids[0], ids[1]]]
+    assert result['focusOptions'] == {'preventScroll': True}
+    assert result['scrollOptions'] == {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'}

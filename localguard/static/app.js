@@ -2491,7 +2491,10 @@
     renderJumpNextUnreviewedButton();
   }
   function nextUnreviewedVisibleIssue() {
-    return visibleIssues().find((issue) => reviewOf(issue) === 'unreviewed') || null;
+    const candidates = visibleIssues().filter((issue) => reviewOf(issue) === 'unreviewed');
+    if (!candidates.length) return null;
+    const currentIndex = candidates.findIndex((issue) => text(issue.id) === state.selectedIssue);
+    return candidates[(currentIndex + 1) % candidates.length];
   }
   function jumpNextUnreviewedDisabled() {
     return !state.ready || !state.audit?.audit_id || isActive()
