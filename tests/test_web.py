@@ -12238,3 +12238,86 @@ def test_ui_jump_next_unreviewed_preserves_scroll_and_focuses_expanded_target():
         'saved': [],
         'selectedIssue': 'b' * 32,
     }
+
+
+def test_ui_jump_next_unreviewed_announces_target_and_stays_silent_on_failure():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review_status, title, path) => ({id: id.repeat(32), title,
+        review_status, severity: 'high', category: 'other',
+        locations: [{path, line: '11'}]});
+      const pending = issue('b', 'unreviewed', 'Finding b', 'src/b.py');
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const status = document.getElementById('issue-copy-status');
+      status.textContent = '';
+      const handled = jumpToNextUnreviewed();
+      const success = {
+        handled, status: status.textContent, selectedIssue: state.selectedIssue,
+        focused: target.focused
+      };
+
+      status.textContent = '';
+      state.selectedIssue = '';
+      state.audit.issues = [issue('c', 'confirmed', 'Finding c', 'src/c.py')];
+      const noPendingHandled = jumpToNextUnreviewed();
+      const noPending = {
+        handled: noPendingHandled, status: status.textContent,
+        selectedIssue: state.selectedIssue
+      };
+
+      state.audit.issues = [pending];
+      state.ready = false;
+      status.textContent = '';
+      const disabledHandled = jumpToNextUnreviewed();
+      const disabled = {
+        handled: disabledHandled, status: status.textContent,
+        selectedIssue: state.selectedIssue
+      };
+      return {success, noPending, disabled};
+    ''')
+    pending_id = 'b' * 32
+    assert result['success'] == {
+        'handled': True,
+        'status': '已跳到：Finding b（src/b.py:11）',
+        'selectedIssue': pending_id,
+        'focused': True,
+    }
+    assert result['noPending'] == {
+        'handled': False, 'status': '', 'selectedIssue': '',
+    }
+    assert result['disabled'] == {
+        'handled': False, 'status': '', 'selectedIssue': '',
+    }

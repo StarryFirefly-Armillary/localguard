@@ -2532,7 +2532,10 @@
     ensureIssueGroupExpanded(issue);
     state.selectedIssue = id;
     renderIssues();
-    return focusIssueByKey(`select:${id}`);
+    if (!focusIssueByKey(`select:${id}`)) return false;
+    const location = issueCopyLocationText(issue);
+    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）` : ''}`);
+    return true;
   }
   function queueProgressCsvFilename(auditId) {
     return `localguard-${safeCsvToken(auditId, 'audit')}-queue-progress.csv`;
