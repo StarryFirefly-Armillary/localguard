@@ -5033,7 +5033,7 @@ def test_ui_group_state_helper_save_load_clear_and_adopt():
     assert result == {
         'savedOld': {'mode': 'rule', 'collapsed': ['rule:old']},
         'invalid': None,
-        'oldAfter': None,
+        'oldAfter': '{"mode":"rule","collapsed":["rule:old"]}',
         'newMode': 'file',
         'newCollapsed': ['file:new'],
         'newSaved': '{"mode":"file","collapsed":["file:new"]}',
@@ -11968,3 +11968,97 @@ def test_ui_jump_next_unreviewed_expands_collapsed_group_before_focus():
         'focusOptions': {'preventScroll': True},
         'scrollOptions': {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'},
     }
+
+
+def test_ui_jump_next_unreviewed_persists_expanded_group_across_audit_switch():
+    result = run_ui('''
+      const elements = {};
+      const store = new Map();
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], children: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = items; },
+        addEventListener() {}, contains() { return false; },
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      populateFindingFilters = () => {};
+      renderSeverityReviewProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        return state.issueCollapsedGroups.has('file:src/b.py') ? [] : [target];
+      };
+      const handled = jumpToNextUnreviewed();
+      const key = issueGroupStateKey('audit-1');
+      const savedAfterJump = JSON.parse(localStorage.getItem(key));
+      adoptAudit({audit_id: 'audit-2', status: 'completed', issues: []});
+      const savedAfterSwitch = JSON.parse(localStorage.getItem(key));
+      adoptAudit({audit_id: 'audit-1', status: 'completed', issues: [pending]});
+      return {
+        handled,
+        focused: target.focused,
+        savedAfterJump,
+        savedAfterSwitch,
+        collapsedAfterReturn: [...state.issueCollapsedGroups],
+        modeAfterReturn: state.issueGroupMode
+      };
+    ''')
+    assert result['handled'] is True
+    assert result['focused'] is True
+    assert result['savedAfterJump'] == {'mode': 'file', 'collapsed': []}
+    assert result['savedAfterSwitch'] == {'mode': 'file', 'collapsed': []}
+    assert result['collapsedAfterReturn'] == []
+    assert result['modeAfterReturn'] == 'file'

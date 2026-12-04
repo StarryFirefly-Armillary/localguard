@@ -919,7 +919,6 @@
     const previousAuditId = state.audit?.audit_id;
     const nextAuditId = data?.audit_id || '';
     if (previousAuditId && previousAuditId !== nextAuditId) {
-      clearIssueGroupState(previousAuditId);
       clearIssueFilterState(previousAuditId);
     }
     state.audit = { issues: [], warnings: [], completed_modules: [], status: 'queued', ...data };
