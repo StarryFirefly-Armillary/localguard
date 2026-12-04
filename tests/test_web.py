@@ -12062,3 +12062,94 @@ def test_ui_jump_next_unreviewed_persists_expanded_group_across_audit_switch():
     assert result['savedAfterSwitch'] == {'mode': 'file', 'collapsed': []}
     assert result['collapsedAfterReturn'] == []
     assert result['modeAfterReturn'] == 'file'
+
+
+def test_ui_jump_next_unreviewed_collapse_all_and_expand_all_are_independent():
+    result = run_ui('''
+      const elements = {};
+      const store = new Map();
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const issue = (id, review_status, path) => ({id: id.repeat(32), title: `Finding ${id}`,
+        review_status, severity: 'high', category: 'other',
+        locations: [{path, line: '11'}]});
+      const pending = issue('b', 'unreviewed', 'src/b.py');
+      const reviewed = issue('c', 'confirmed', 'src/c.py');
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py', 'file:src/c.py']);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending, reviewed]};
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        return state.issueCollapsedGroups.has('file:src/b.py') ? [] : [target];
+      };
+      let renders = 0;
+      renderIssues = () => { renders += 1; saveIssueGroupState(); };
+      const key = issueGroupStateKey('audit-1');
+      const readSaved = () => JSON.parse(localStorage.getItem(key)).collapsed;
+
+      const handled = jumpToNextUnreviewed();
+      const afterJump = {
+        collapsed: [...state.issueCollapsedGroups], saved: readSaved(),
+        selectedIssue: state.selectedIssue, focused: target.focused
+      };
+      setAllIssueGroupsCollapsedAndSave(true);
+      const afterCollapseAll = {
+        collapsed: [...state.issueCollapsedGroups], saved: readSaved(),
+        selectedIssue: state.selectedIssue
+      };
+      setAllIssueGroupsCollapsedAndSave(false);
+      const afterExpandAll = {
+        collapsed: [...state.issueCollapsedGroups], saved: readSaved(),
+        selectedIssue: state.selectedIssue
+      };
+      return {handled, renders, afterJump, afterCollapseAll, afterExpandAll};
+    ''')
+    pending_id = 'b' * 32
+    assert result['handled'] is True
+    assert result['renders'] == 3
+    assert result['afterJump'] == {
+        'collapsed': ['file:src/c.py'],
+        'saved': ['file:src/c.py'],
+        'selectedIssue': pending_id,
+        'focused': True,
+    }
+    assert result['afterCollapseAll']['selectedIssue'] == pending_id
+    assert set(result['afterCollapseAll']['collapsed']) == {'file:src/b.py', 'file:src/c.py'}
+    assert set(result['afterCollapseAll']['saved']) == {'file:src/b.py', 'file:src/c.py'}
+    assert result['afterExpandAll'] == {
+        'collapsed': [],
+        'saved': [],
+        'selectedIssue': pending_id,
+    }
