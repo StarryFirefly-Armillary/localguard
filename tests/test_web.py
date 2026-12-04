@@ -12153,3 +12153,88 @@ def test_ui_jump_next_unreviewed_collapse_all_and_expand_all_are_independent():
         'saved': [],
         'selectedIssue': pending_id,
     }
+
+
+def test_ui_jump_next_unreviewed_preserves_scroll_and_focuses_expanded_target():
+    result = run_ui('''
+      const elements = {};
+      const store = new Map();
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], children: [], scrollTop: 0,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = items; },
+        addEventListener() {}, contains() { return false; },
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      populateFindingFilters = () => {};
+      renderSeverityReviewProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const button = document.getElementById('jump-next-unreviewed');
+      document.activeElement = button;
+      const list = document.getElementById('issues-list');
+      list.scrollTop = 240;
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        return state.issueCollapsedGroups.has('file:src/b.py') ? [] : [target];
+      };
+      const handled = jumpToNextUnreviewed();
+      return {
+        handled,
+        scrollTop: list.scrollTop,
+        targetInExpandedGroup: !state.issueCollapsedGroups.has('file:src/b.py'),
+        focused: target.focused,
+        focusOptions: target.focusOptions,
+        scrollOptions: target.scrollOptions,
+        saved: JSON.parse(localStorage.getItem(issueGroupStateKey('audit-1'))).collapsed,
+        selectedIssue: state.selectedIssue
+      };
+    ''')
+    assert result == {
+        'handled': True,
+        'scrollTop': 240,
+        'targetInExpandedGroup': True,
+        'focused': True,
+        'focusOptions': {'preventScroll': True},
+        'scrollOptions': {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'},
+        'saved': [],
+        'selectedIssue': 'b' * 32,
+    }
