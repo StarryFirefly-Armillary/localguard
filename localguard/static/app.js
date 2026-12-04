@@ -2518,11 +2518,19 @@
     if (target.focus) target.focus({ preventScroll: true });
     return true;
   }
+  function ensureIssueGroupExpanded(issue) {
+    const mode = issueGroupMode();
+    if (mode === 'flat') return false;
+    const group = groupIssuesBy([issue], mode)[0];
+    if (!group) return false;
+    return state.issueCollapsedGroups.delete(issueGroupKey(mode, group.name));
+  }
   function jumpToNextUnreviewed() {
     if (jumpNextUnreviewedDisabled()) return false;
     const issue = nextUnreviewedVisibleIssue();
     if (!issue) return false;
     const id = text(issue.id);
+    ensureIssueGroupExpanded(issue);
     state.selectedIssue = id;
     renderIssues();
     return focusIssueByKey(`select:${id}`);

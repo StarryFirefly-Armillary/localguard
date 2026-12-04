@@ -11897,3 +11897,74 @@ def test_ui_jump_next_unreviewed_restarts_after_manual_reviewed_selection():
     assert result['helperAfterUnknown'] == ids[0]
     assert result['order'] == [f'select:{issue_id}' for issue_id in [ids[2], ids[0]]]
     assert result['selectionAfterReviewed'] == ids[0]
+
+
+def test_ui_jump_next_unreviewed_expands_collapsed_group_before_focus():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      list.querySelectorAll = () => [];
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      let renders = 0;
+      renderIssues = () => {
+        renders += 1;
+        list.querySelectorAll = (selector) => {
+          if (selector !== '[data-focus-key]') return [];
+          return state.issueCollapsedGroups.has('file:src/b.py') ? [] : [target];
+        };
+      };
+      const collapsedBefore = isIssueGroupCollapsed('file:src/b.py');
+      const handled = jumpToNextUnreviewed();
+      return {
+        collapsedBefore,
+        collapsedAfter: isIssueGroupCollapsed('file:src/b.py'),
+        handled, renders, selectedIssue: state.selectedIssue,
+        focused: target.focused, focusOptions: target.focusOptions,
+        scrollOptions: target.scrollOptions
+      };
+    ''')
+    assert result == {
+        'collapsedBefore': True,
+        'collapsedAfter': False,
+        'handled': True,
+        'renders': 1,
+        'selectedIssue': 'b' * 32,
+        'focused': True,
+        'focusOptions': {'preventScroll': True},
+        'scrollOptions': {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'},
+    }
