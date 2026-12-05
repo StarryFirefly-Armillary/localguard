@@ -12716,3 +12716,44 @@ def test_ui_jump_next_unreviewed_shortcut_parser_matches_aria_keyshortcuts():
         'lowercase': True,
         'wrongModifier': False,
     }
+
+
+def test_ui_jump_next_unreviewed_shortcut_is_blocked_when_button_disabled():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    button_line = next(line for line in html.splitlines() if 'id="jump-next-unreviewed"' in line)
+    assert 'aria-keyshortcuts="Ctrl+Shift+N"' in button_line
+    assert 'disabled' in button_line
+
+    result = run_ui('''
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {id, attrs: {}, classList: {toggle() {}, remove() {}, add() {}}};
+          return elements[id];
+        },
+        createElement: () => ({classList: {toggle() {}, remove() {}, add() {}}})
+      };
+      let jumpCalls = 0;
+      jumpToNextUnreviewed = () => { jumpCalls += 1; return true; };
+      state.ready = false;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issuePanelKeyboardTarget = () => true;
+      const event = {
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'N',
+        preventDefault() { this.prevented = true; }
+      };
+      const handled = handleJumpNextUnreviewedShortcut(event);
+      return {
+        handled, jumpCalls, prevented: Boolean(event.prevented),
+        disabled: jumpNextUnreviewedDisabled()
+      };
+    ''')
+    assert result == {
+        'handled': False,
+        'jumpCalls': 0,
+        'prevented': False,
+        'disabled': True,
+    }
