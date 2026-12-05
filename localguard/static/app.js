@@ -2534,7 +2534,8 @@
     renderIssues();
     if (!focusIssueByKey(`select:${id}`)) return false;
     const location = issueCopyLocationText(issue);
-    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）` : ''}`);
+    const details = `· ${reviewStatusLabel(reviewOf(issue))} · ${SEVERITIES[severity(issue)]}`;
+    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}`);
     return true;
   }
   function queueProgressCsvFilename(auditId) {

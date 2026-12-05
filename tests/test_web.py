@@ -12291,6 +12291,18 @@ def test_ui_jump_next_unreviewed_announces_target_and_stays_silent_on_failure():
 
       status.textContent = '';
       state.selectedIssue = '';
+      const noLocation = {id: 'd'.repeat(32), title: 'Finding d', severity: 'high',
+        review_status: 'unreviewed', category: 'other'};
+      state.audit.issues = [noLocation];
+      target.dataset.focusKey = `select:${noLocation.id}`;
+      const noLocationHandled = jumpToNextUnreviewed();
+      const noLocationResult = {
+        handled: noLocationHandled, status: status.textContent,
+        selectedIssue: state.selectedIssue
+      };
+
+      status.textContent = '';
+      state.selectedIssue = '';
       state.audit.issues = [issue('c', 'confirmed', 'Finding c', 'src/c.py')];
       const noPendingHandled = jumpToNextUnreviewed();
       const noPending = {
@@ -12306,14 +12318,19 @@ def test_ui_jump_next_unreviewed_announces_target_and_stays_silent_on_failure():
         handled: disabledHandled, status: status.textContent,
         selectedIssue: state.selectedIssue
       };
-      return {success, noPending, disabled};
+      return {success, noLocationResult, noPending, disabled};
     ''')
     pending_id = 'b' * 32
     assert result['success'] == {
         'handled': True,
-        'status': '已跳到：Finding b（src/b.py:11）',
+        'status': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
         'selectedIssue': pending_id,
         'focused': True,
+    }
+    assert result['noLocationResult'] == {
+        'handled': True,
+        'status': '已跳到：Finding d · 待复核 · 高危',
+        'selectedIssue': 'd' * 32,
     }
     assert result['noPending'] == {
         'handled': False, 'status': '', 'selectedIssue': '',
@@ -12395,7 +12412,7 @@ def test_ui_jump_next_unreviewed_shortcut_uses_single_announcement_path():
       };
       return {afterShortcut, afterButton, announcement: document.getElementById('announcement').textContent};
     ''')
-    expected_status = '已跳到：Finding b（src/b.py:11）'
+    expected_status = '已跳到：Finding b（src/b.py:11）· 待复核 · 高危'
     assert result['afterShortcut'] == {
         'handled': True,
         'prevented': True,
