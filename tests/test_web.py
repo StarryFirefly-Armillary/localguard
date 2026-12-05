@@ -12321,3 +12321,94 @@ def test_ui_jump_next_unreviewed_announces_target_and_stays_silent_on_failure():
     assert result['disabled'] == {
         'handled': False, 'status': '', 'selectedIssue': '',
     }
+
+
+def test_ui_jump_next_unreviewed_shortcut_uses_single_announcement_path():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      let statusWrites = 0;
+      let announces = 0;
+      const originalSetIssueCopyStatus = setIssueCopyStatus;
+      const originalAnnounce = announce;
+      setIssueCopyStatus = (message, failed) => {
+        statusWrites += 1;
+        originalSetIssueCopyStatus(message, failed);
+      };
+      announce = (message) => {
+        announces += 1;
+        originalAnnounce(message);
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      issuePanelKeyboardTarget = () => true;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const event = {
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'N',
+        preventDefault() { this.prevented = true; }
+      };
+      const shortcutHandled = handleJumpNextUnreviewedShortcut(event);
+      const status = document.getElementById('issue-copy-status');
+      const afterShortcut = {
+        handled: shortcutHandled, prevented: Boolean(event.prevented),
+        status: status.textContent, statusWrites, announces,
+        selectedIssue: state.selectedIssue
+      };
+      const buttonHandled = jumpToNextUnreviewed();
+      const afterButton = {
+        handled: buttonHandled, status: status.textContent,
+        statusWrites, announces, selectedIssue: state.selectedIssue
+      };
+      return {afterShortcut, afterButton, announcement: document.getElementById('announcement').textContent};
+    ''')
+    expected_status = '已跳到：Finding b（src/b.py:11）'
+    assert result['afterShortcut'] == {
+        'handled': True,
+        'prevented': True,
+        'status': expected_status,
+        'statusWrites': 1,
+        'announces': 1,
+        'selectedIssue': 'b' * 32,
+    }
+    assert result['afterButton'] == {
+        'handled': True,
+        'status': expected_status,
+        'statusWrites': 2,
+        'announces': 2,
+        'selectedIssue': 'b' * 32,
+    }
+    assert result['announcement'] == expected_status
