@@ -12935,3 +12935,88 @@ def test_ui_jump_render_limit_expansion_is_not_persisted_or_kept_across_audits()
     assert result['saved']['mode'] == 'flat'
     assert result['afterSwitch'] == 50
     assert result['afterReturn'] == 50
+
+
+def test_ui_jump_next_unreviewed_marks_selected_card_and_focus_matches():
+    css = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'style.css').read_text(encoding='utf-8')
+    selected_rule = next(line for line in css.splitlines() if '.issue-card.selected' in line)
+    assert 'box-shadow' in selected_rule
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [],
+        classList: {add() {}, remove() {}, toggle() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const pending = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [pending]};
+      issues = () => [pending];
+      visibleIssues = () => [pending];
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      nextUnreviewedVisibleIssue = () => pending;
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(pending);
+        const findFocus = (node, key) => {
+          if (!node || typeof node !== 'object') return null;
+          if (node.dataset?.focusKey === key) return node;
+          for (const child of node.children || []) {
+            const found = findFocus(child, key);
+            if (found) return found;
+          }
+          return null;
+        };
+        const focusKey = `select:${pending.id}`;
+        list.querySelectorAll = (selector) => {
+          if (selector !== '[data-focus-key]') return [];
+          const target = findFocus(card, focusKey);
+          return target ? [target] : [];
+        };
+      };
+      const handled = jumpToNextUnreviewed();
+      const active = document.activeElement;
+      return {
+        handled, selectedIssue: state.selectedIssue, cardClassName: card.className,
+        activeFocusKey: active?.dataset.focusKey,
+        focusedCardSelected: card.className.split(' ').includes('selected')
+      };
+    ''')
+    assert result['handled'] is True
+    assert result['selectedIssue'] == 'b' * 32
+    assert result['focusedCardSelected'] is True
+    assert result['activeFocusKey'] == f"select:{'b' * 32}"
