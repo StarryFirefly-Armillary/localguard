@@ -12856,3 +12856,82 @@ def test_ui_jump_next_unreviewed_expands_render_limit_for_paginated_target():
         'focused': True,
         'selectedIssue': '0' * 30 + '55',
     }
+
+
+def test_ui_jump_render_limit_expansion_is_not_persisted_or_kept_across_audits():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = () => ({
+        id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], children: [],
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener() {}, focus() {}, scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        cloneNode() { return makeElement(); }
+      });
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement();
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: () => makeElement()
+      };
+      const writes = [];
+      globalThis.localStorage = {
+        getItem: () => null,
+        setItem: (key, value) => writes.push({key, value}),
+        removeItem: () => {}
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      state.issueRenderLimit = 56;
+      state.groupSummaryText = '';
+      state.unreviewedOnly = false;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all'});
+      combinedIssueSearchValue = () => '';
+      issueGroupMode = () => 'flat';
+      issueSortMode = () => 'risk';
+      saveIssueFilterState();
+      const saved = JSON.parse(writes[0].value);
+
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      isActive = () => false;
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      adoptAudit({audit_id: 'audit-2', status: 'queued'});
+      const afterSwitch = state.issueRenderLimit;
+      adoptAudit({audit_id: 'audit-1', status: 'queued'});
+      const afterReturn = state.issueRenderLimit;
+      return {
+        key: writes[0].key,
+        saved,
+        afterSwitch,
+        afterReturn
+      };
+    ''')
+    assert result['key'] == 'localguard.issueFilterState.v1:audit-1'
+    assert 'issueRenderLimit' not in result['saved']
+    assert 'issuePageSignature' not in result['saved']
+    assert result['saved']['mode'] == 'flat'
+    assert result['afterSwitch'] == 50
+    assert result['afterReturn'] == 50

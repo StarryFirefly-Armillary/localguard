@@ -952,6 +952,8 @@
     state.reviewPending.clear();
     state.reviewErrors.clear();
     state.issueSignature = '';
+    state.issueRenderLimit = ISSUE_PAGE_SIZE;
+    state.issuePageSignature = '';
     state.treeEpoch += 1;
     state.treeRoot = '';
     state.treeEntries = [];
