@@ -2534,7 +2534,14 @@
     ensureIssueGroupExpanded(issue);
     state.selectedIssue = id;
     renderIssues();
-    if (!focusIssueByKey(`select:${id}`)) return false;
+    const focusKey = `select:${id}`;
+    if (!focusIssueByKey(focusKey)) {
+      const index = visibleIssues().findIndex((item) => text(item.id) === id);
+      if (index < 0 || state.issueRenderLimit >= index + 1) return false;
+      state.issueRenderLimit = index + 1;
+      renderIssues();
+      if (!focusIssueByKey(focusKey)) return false;
+    }
     const location = issueCopyLocationText(issue);
     const details = `· ${reviewStatusLabel(reviewOf(issue))} · ${SEVERITIES[severity(issue)]}`;
     setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}`, false, true);

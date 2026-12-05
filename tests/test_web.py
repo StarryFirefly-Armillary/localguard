@@ -12786,3 +12786,73 @@ def test_ui_jump_next_unreviewed_disabled_state_has_visual_feedback():
       return {text: button.textContent, disabled: button.disabled};
     ''')
     assert result == {'text': '无待复核', 'disabled': True}
+
+
+def test_ui_jump_next_unreviewed_expands_render_limit_for_paginated_target():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const items = Array.from({length: 60}, (_, index) => ({
+        id: String(index).padStart(32, '0'), title: `Finding ${index}`,
+        review_status: index === 55 ? 'unreviewed' : 'confirmed',
+        severity: 'high', category: 'other',
+        locations: [{path: 'src/page.py', line: String(index + 1)}]
+      }));
+      const pending = items[55];
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueRenderLimit = 50;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: items};
+      issues = () => items;
+      visibleIssues = () => items;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      nextUnreviewedVisibleIssue = () => pending;
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      let renders = 0;
+      renderIssues = () => {
+        renders += 1;
+        target.dataset.focusKey = `select:${pending.id}`;
+        const rendered = items.slice(0, state.issueRenderLimit).some((item) => item.id === pending.id);
+        list.querySelectorAll = (selector) => {
+          if (selector !== '[data-focus-key]') return [];
+          return rendered ? [target] : [];
+        };
+      };
+      const handled = jumpToNextUnreviewed();
+      const status = document.getElementById('issue-copy-status');
+      return {
+        handled, renders, renderLimit: state.issueRenderLimit, status: status.textContent,
+        focused: target.focused, selectedIssue: state.selectedIssue
+      };
+    ''')
+    assert result == {
+        'handled': True,
+        'renders': 2,
+        'renderLimit': 56,
+        'status': '已跳到：Finding 55（src/page.py:56）· 待复核 · 高危',
+        'focused': True,
+        'selectedIssue': '0' * 30 + '55',
+    }
