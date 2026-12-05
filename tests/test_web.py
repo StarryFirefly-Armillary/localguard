@@ -12429,3 +12429,81 @@ def test_ui_jump_next_unreviewed_shortcut_uses_single_announcement_path():
         'selectedIssue': 'b' * 32,
     }
     assert result['announcement'] == expected_status
+
+
+def test_ui_jump_next_unreviewed_announcement_does_not_steal_focus():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const classes = new Set();
+        return {
+          tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+          dataset: {}, attrs: {}, className: '', options: [], focused: false,
+          classes,
+          classList: {
+            add: (name) => classes.add(name),
+            remove: (name) => classes.delete(name),
+            toggle: (name, force) => {
+              if (force === undefined) {
+                if (classes.has(name)) classes.delete(name); else classes.add(name);
+              } else if (force) classes.add(name);
+              else classes.delete(name);
+            },
+            contains: (name) => classes.has(name)
+          },
+          append() {}, replaceChildren() {}, addEventListener() {},
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const button = document.getElementById('jump-next-unreviewed');
+      document.activeElement = button;
+      const handled = jumpToNextUnreviewed();
+      const status = document.getElementById('issue-copy-status');
+      return {
+        handled,
+        activeIsTarget: document.activeElement === target,
+        activeIsStatus: document.activeElement === status,
+        statusText: status.textContent,
+        statusVisuallyHidden: status.classList.contains('visually-hidden'),
+        selectedIssue: state.selectedIssue
+      };
+    ''')
+    assert result == {
+        'handled': True,
+        'activeIsTarget': True,
+        'activeIsStatus': False,
+        'statusText': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+        'statusVisuallyHidden': True,
+        'selectedIssue': 'b' * 32,
+    }

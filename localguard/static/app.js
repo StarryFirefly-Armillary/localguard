@@ -1773,17 +1773,19 @@
     return `${text(location.path).trim()}:${Number(text(location.line).trim())}`;
   }
   let issueCopyTimer = null;
-  function setIssueCopyStatus(message, failed = false) {
+  function setIssueCopyStatus(message, failed = false, visuallyHidden = false) {
     const status = $('issue-copy-status');
     if (!status) return;
     status.textContent = message;
     status.classList.toggle('error', failed);
+    status.classList.toggle('visually-hidden', visuallyHidden);
     announce(message);
     if (issueCopyTimer) clearTimeout(issueCopyTimer);
     issueCopyTimer = setTimeout(() => {
       if (status.textContent !== message) return;
       status.textContent = '';
       status.classList.remove('error');
+      status.classList.remove('visually-hidden');
     }, 3000);
   }
   async function copyIssueLocation(issue, button) {
@@ -2535,7 +2537,7 @@
     if (!focusIssueByKey(`select:${id}`)) return false;
     const location = issueCopyLocationText(issue);
     const details = `· ${reviewStatusLabel(reviewOf(issue))} · ${SEVERITIES[severity(issue)]}`;
-    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}`);
+    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}`, false, true);
     return true;
   }
   function queueProgressCsvFilename(auditId) {
