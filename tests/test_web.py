@@ -49,7 +49,7 @@ def chat_client(tmp_path, monkeypatch):
         yield client, app.state.registry, str(tmp_path), calls
 
 
-def run_ui(script, payload=None):
+def run_ui(script, payload=None, real_timers=False):
     node = shutil.which('node')
     if not node:
         pytest.skip('Node.js is required for isolated UI logic tests')
@@ -61,12 +61,16 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const source = fs.readFileSync(process.argv[1], 'utf8');
 const startup = source.indexOf("  $('form-tab').addEventListener");
 if (startup < 0) throw new Error('UI startup boundary not found');
-const sandbox = { input: input.payload, TextEncoder, AbortController, setTimeout: () => 0, clearTimeout: () => {} };
+const realTimers = input.realTimers === true;
+const sandbox = { input: input.payload, TextEncoder, AbortController,
+  setTimeout: realTimers ? setTimeout : () => 0,
+  clearTimeout: realTimers ? clearTimeout : () => {} };
 Promise.resolve(vm.runInNewContext(source.slice(0, startup) + '\n' + input.script + '\n})();', sandbox))
   .then((result) => process.stdout.write(JSON.stringify(result)))
   .catch((error) => { console.error(error); process.exitCode = 1; });
 """
-    result = subprocess.run([node, '-e', runner, str(app_js)], input=json.dumps({'script': script, 'payload': payload}),
+    result = subprocess.run([node, '-e', runner, str(app_js)],
+                            input=json.dumps({'script': script, 'payload': payload, 'realTimers': real_timers}),
                             capture_output=True, text=True, encoding='utf-8', timeout=15)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
@@ -12507,3 +12511,171 @@ def test_ui_jump_next_unreviewed_announcement_does_not_steal_focus():
         'statusVisuallyHidden': True,
         'selectedIssue': 'b' * 32,
     }
+
+
+def test_ui_jump_next_unreviewed_announcement_is_cleared_after_delay():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const classes = new Set();
+        return {
+          tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+          dataset: {}, attrs: {}, className: '', options: [], focused: false,
+          classList: {
+            add: (name) => classes.add(name),
+            remove: (name) => classes.delete(name),
+            toggle: (name, force) => {
+              if (force === undefined) {
+                if (classes.has(name)) classes.delete(name); else classes.add(name);
+              } else if (force) classes.add(name);
+              else classes.delete(name);
+            },
+            contains: (name) => classes.has(name)
+          },
+          append() {}, replaceChildren() {}, addEventListener() {}, focus() {}, scrollIntoView() {},
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const status = document.getElementById('issue-copy-status');
+      return (async () => {
+        const handled = jumpToNextUnreviewed();
+        const before = {
+          handled, text: status.textContent, visuallyHidden: status.classList.contains('visually-hidden')
+        };
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        return {
+          before,
+          after: {text: status.textContent, visuallyHidden: status.classList.contains('visually-hidden')}
+        };
+      })();
+    ''', real_timers=True)
+    assert result['before'] == {
+        'handled': True,
+        'text': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+        'visuallyHidden': True,
+    }
+    assert result['after'] == {'text': '', 'visuallyHidden': False}
+
+
+def test_ui_jump_next_unreviewed_clears_previous_announcement_timer():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const classes = new Set();
+        return {
+          tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+          dataset: {}, attrs: {}, className: '', options: [], focused: false,
+          classList: {
+            add: (name) => classes.add(name),
+            remove: (name) => classes.delete(name),
+            toggle: (name, force) => {
+              if (force === undefined) {
+                if (classes.has(name)) classes.delete(name); else classes.add(name);
+              } else if (force) classes.add(name);
+              else classes.delete(name);
+            },
+            contains: (name) => classes.has(name)
+          },
+          append() {}, replaceChildren() {}, addEventListener() {}, focus() {}, scrollIntoView() {},
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const nativeSetTimeout = setTimeout;
+      const nativeClearTimeout = clearTimeout;
+      const created = [];
+      const cleared = [];
+      setTimeout = (fn, delay) => {
+        const timer = nativeSetTimeout(fn, delay);
+        created.push(timer);
+        return timer;
+      };
+      clearTimeout = (timer) => {
+        cleared.push(timer);
+        nativeClearTimeout(timer);
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [issue('b', 'Finding b')]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const status = document.getElementById('issue-copy-status');
+      return (async () => {
+        target.dataset.focusKey = `select:${'b'.repeat(32)}`;
+        jumpToNextUnreviewed();
+        const firstTimer = created[created.length - 1];
+        const firstText = status.textContent;
+        state.audit.issues = [issue('c', 'Finding c')];
+        target.dataset.focusKey = `select:${'c'.repeat(32)}`;
+        jumpToNextUnreviewed();
+        const secondTimer = created[created.length - 1];
+        const before = {
+          firstTimerCleared: cleared.includes(firstTimer),
+          timerCount: created.length,
+          latestText: status.textContent,
+          firstText
+        };
+        await new Promise((resolve) => setTimeout(resolve, 3100));
+        return {
+          before,
+          after: {text: status.textContent, visuallyHidden: status.classList.contains('visually-hidden')},
+          secondTimerKept: !cleared.includes(secondTimer)
+        };
+      })();
+    ''', real_timers=True)
+    assert result['before'] == {
+        'firstTimerCleared': True,
+        'timerCount': 2,
+        'latestText': '已跳到：Finding c（src/c.py:11）· 待复核 · 高危',
+        'firstText': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+    }
+    assert result['after'] == {'text': '', 'visuallyHidden': False}
+    assert result['secondTimerKept'] is True
