@@ -12757,3 +12757,32 @@ def test_ui_jump_next_unreviewed_shortcut_is_blocked_when_button_disabled():
         'prevented': False,
         'disabled': True,
     }
+
+
+def test_ui_jump_next_unreviewed_disabled_state_has_visual_feedback():
+    root = Path(__file__).resolve().parents[1]
+    css = (root / 'localguard' / 'static' / 'style.css').read_text(encoding='utf-8')
+    disabled_rule = next(line for line in css.splitlines() if 'button:disabled' in line)
+    assert 'cursor: not-allowed' in disabled_rule
+    assert 'opacity:' in disabled_rule
+
+    html = (root / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    button_line = next(line for line in html.splitlines() if 'id="jump-next-unreviewed"' in line)
+    assert 'disabled' in button_line
+
+    result = run_ui('''
+      const elements = {};
+      globalThis.document = {
+        getElementById: (id) => {
+          if (!elements[id]) elements[id] = {id, textContent: '', disabled: false};
+          return elements[id];
+        },
+        createElement: () => ({classList: {toggle() {}, remove() {}, add() {}}})
+      };
+      nextUnreviewedVisibleIssue = () => null;
+      jumpNextUnreviewedDisabled = () => true;
+      renderJumpNextUnreviewedButton();
+      const button = document.getElementById('jump-next-unreviewed');
+      return {text: button.textContent, disabled: button.disabled};
+    ''')
+    assert result == {'text': '无待复核', 'disabled': True}
