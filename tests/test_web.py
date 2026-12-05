@@ -12687,3 +12687,32 @@ def test_ui_jump_next_unreviewed_button_title_documents_shortcut():
     assert 'title="跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）"' in button_line
     assert 'aria-keyshortcuts="Ctrl+Shift+N"' in button_line
     assert 'disabled' in button_line
+
+
+def test_ui_jump_next_unreviewed_shortcut_parser_matches_aria_keyshortcuts():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    button_line = next(line for line in html.splitlines() if 'id="jump-next-unreviewed"' in line)
+    shortcut = button_line.split('aria-keyshortcuts="', 1)[1].split('"', 1)[0]
+    assert shortcut == 'Ctrl+Shift+N'
+    result = run_ui('''
+      const parts = input.shortcut.split('+');
+      const key = parts[parts.length - 1];
+      const event = {
+        ctrlKey: parts.includes('Ctrl'), shiftKey: parts.includes('Shift'),
+        altKey: parts.includes('Alt'), metaKey: parts.includes('Meta'), key
+      };
+      return {
+        shortcut: input.shortcut,
+        key,
+        uppercase: jumpNextUnreviewedShortcutFromEvent(event),
+        lowercase: jumpNextUnreviewedShortcutFromEvent({...event, key: key.toLowerCase()}),
+        wrongModifier: jumpNextUnreviewedShortcutFromEvent({...event, shiftKey: false})
+      };
+    ''', {'shortcut': shortcut})
+    assert result == {
+        'shortcut': 'Ctrl+Shift+N',
+        'key': 'N',
+        'uppercase': True,
+        'lowercase': True,
+        'wrongModifier': False,
+    }
