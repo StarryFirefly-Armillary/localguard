@@ -13111,3 +13111,116 @@ def test_ui_quick_review_updates_jump_next_unreviewed_button_state():
     assert result['afterFirst'] == {'text': '下一待复核', 'disabled': False}
     assert result['afterSecond'] == {'text': '无待复核', 'disabled': True}
     assert result['reviews'] == ['confirmed', 'confirmed']
+
+
+def test_ui_quick_review_keeps_selection_then_jump_moves_highlight():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        classList: {add() {}, remove() {}, toggle() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) {
+          (this.listeners[type] ||= []).push(listener);
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.selectedIssue = first.id;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      request = async () => ({reviewed_at: '2026-12-06', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const collectFocusable = (node, output) => {
+        if (!node || typeof node !== 'object') return;
+        if (node.dataset?.focusKey) output.push(node);
+        for (const child of node.children || []) collectFocusable(child, output);
+      };
+      const cardSelected = (card) => String(card.className).split(' ').includes('selected');
+      const list = document.getElementById('issues-list');
+      const jumpButton = document.getElementById('jump-next-unreviewed');
+      jumpButton.addEventListener('click', () => jumpToNextUnreviewed());
+      let cards = [];
+      renderIssues = () => {
+        cards = [issueCard(first), issueCard(second)];
+        const focusable = [];
+        cards.forEach((card) => collectFocusable(card, focusable));
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+        renderJumpNextUnreviewedButton();
+      };
+      const snapshot = () => ({
+        firstSelected: cardSelected(cards[0]), secondSelected: cardSelected(cards[1]),
+        selectedIssue: state.selectedIssue,
+        activeFocusKey: document.activeElement?.dataset.focusKey || ''
+      });
+      return (async () => {
+        renderIssues();
+        const initial = snapshot();
+        const firstConfirm = findFocus(cards[0], `quick-review:${first.id}:confirmed`);
+        await firstConfirm.listeners.click[0]();
+        const afterConfirm = snapshot();
+        jumpButton.listeners.click[0]();
+        const afterJump = snapshot();
+        return {initial, afterConfirm, afterJump};
+      })();
+    ''')
+    assert result['initial']['firstSelected'] is True
+    assert result['initial']['secondSelected'] is False
+
+    assert result['afterConfirm']['selectedIssue'] == 'b' * 32
+    assert result['afterConfirm']['firstSelected'] is True
+    assert result['afterConfirm']['secondSelected'] is False
+
+    assert result['afterJump']['selectedIssue'] == 'c' * 32
+    assert result['afterJump']['firstSelected'] is False
+    assert result['afterJump']['secondSelected'] is True
+    assert result['afterJump']['activeFocusKey'] == f"select:{'c' * 32}"
