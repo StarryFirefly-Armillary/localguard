@@ -13020,3 +13020,94 @@ def test_ui_jump_next_unreviewed_marks_selected_card_and_focus_matches():
     assert result['selectedIssue'] == 'b' * 32
     assert result['focusedCardSelected'] is True
     assert result['activeFocusKey'] == f"select:{'b' * 32}"
+
+
+def test_ui_quick_review_updates_jump_next_unreviewed_button_state():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        classList: {add() {}, remove() {}, toggle() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) {
+          (this.listeners[type] ||= []).push(listener);
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      request = async () => ({reviewed_at: '2026-12-06', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      let cards = [];
+      renderIssues = () => {
+        cards = [issueCard(first), issueCard(second)];
+        renderJumpNextUnreviewedButton();
+      };
+      const findButton = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findButton(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      const snapshot = () => ({text: button.textContent, disabled: button.disabled});
+      return (async () => {
+        renderIssues();
+        const initial = snapshot();
+        const firstConfirm = findButton(cards[0], `quick-review:${first.id}:confirmed`);
+        await firstConfirm.listeners.click[0]();
+        const afterFirst = snapshot();
+        const secondConfirm = findButton(cards[1], `quick-review:${second.id}:confirmed`);
+        await secondConfirm.listeners.click[0]();
+        const afterSecond = snapshot();
+        return {initial, afterFirst, afterSecond, reviews: [...state.reviews.values()]};
+      })();
+    ''')
+    assert result['initial'] == {'text': '下一待复核', 'disabled': False}
+    assert result['afterFirst'] == {'text': '下一待复核', 'disabled': False}
+    assert result['afterSecond'] == {'text': '无待复核', 'disabled': True}
+    assert result['reviews'] == ['confirmed', 'confirmed']
