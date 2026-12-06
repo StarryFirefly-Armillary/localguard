@@ -14268,3 +14268,93 @@ def test_ui_copy_status_overrides_jump_visually_hidden_state():
         'visuallyHidden': True,
     }
     assert result['afterCopy'] == {'text': '已复制', 'visuallyHidden': False}
+
+
+def test_ui_jump_shortcut_guard_is_independent_of_button_focus():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '', panel = false) => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {}, isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest(selector) { return panel && selector === '.findings-panel' ? this : null; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; },
+        scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const panel = makeElement('div', true);
+      const button = makeElement('button', true);
+      button.id = 'jump-next-unreviewed';
+      elements[button.id] = button;
+      const list = document.getElementById('issues-list');
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const pending = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      renderIssues = () => {};
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const event = () => ({ctrlKey: true, shiftKey: true, altKey: false, metaKey: false,
+        key: 'N', preventDefault() { this.prevented = true; }});
+      renderJumpNextUnreviewedButton();
+      document.activeElement = panel;
+      const enabledState = {disabled: button.disabled, activeIsButton: document.activeElement === button};
+      const enabledEvent = event();
+      const enabledHandled = handleJumpNextUnreviewedShortcut(enabledEvent);
+      document.activeElement = button;
+      const focusState = {
+        disabled: button.disabled,
+        activeIsButton: document.activeElement === button,
+        jumpTargetable: issuePanelKeyboardTarget()
+      };
+      state.audit.issues = [];
+      renderJumpNextUnreviewedButton();
+      document.activeElement = panel;
+      const disabledState = {disabled: button.disabled, activeIsButton: document.activeElement === button};
+      const disabledEvent = event();
+      const disabledHandled = handleJumpNextUnreviewedShortcut(disabledEvent);
+      return {
+        enabledState,
+        enabledHandled,
+        enabledPrevented: Boolean(enabledEvent.prevented),
+        enabledSelected: state.selectedIssue,
+        focusState,
+        disabledState,
+        disabledHandled,
+        disabledPrevented: Boolean(disabledEvent.prevented)
+      };
+    ''')
+    assert result['enabledState'] == {'disabled': False, 'activeIsButton': False}
+    assert result['enabledHandled'] is True
+    assert result['enabledPrevented'] is True
+    assert result['enabledSelected'] == 'b' * 32
+    assert result['focusState'] == {'disabled': False, 'activeIsButton': True, 'jumpTargetable': True}
+
+    assert result['disabledState'] == {'disabled': True, 'activeIsButton': False}
+    assert result['disabledHandled'] is False
+    assert result['disabledPrevented'] is False
