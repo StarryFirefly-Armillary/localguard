@@ -14532,3 +14532,69 @@ def test_ui_jump_button_disabled_visual_style_matches_global_rule():
       return {disabled: button.disabled, text: button.textContent};
     ''')
     assert result == {'disabled': True, 'text': '无待复核'}
+
+
+def test_ui_jump_button_enabled_state_exposes_shortcut_metadata_and_focus():
+    html = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'index.html').read_text(encoding='utf-8')
+    button_line = next(line for line in html.splitlines() if 'id="jump-next-unreviewed"' in line)
+    assert 'aria-keyshortcuts="Ctrl+Shift+N"' in button_line
+    assert 'title="跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）"' in button_line
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {}, isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        focus() { this.focused = true; globalThis.document.activeElement = this; },
+        scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      button.setAttribute('aria-keyshortcuts', 'Ctrl+Shift+N');
+      button.setAttribute('title', '跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）');
+      const pending = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      renderJumpNextUnreviewedButton();
+      button.focus();
+      return {
+        text: button.textContent,
+        disabled: button.disabled,
+        ariaKeyshortcuts: button.getAttribute('aria-keyshortcuts'),
+        title: button.getAttribute('title'),
+        focused: button.focused,
+        activeIsButton: document.activeElement === button
+      };
+    ''')
+    assert result == {
+        'text': '下一待复核',
+        'disabled': False,
+        'ariaKeyshortcuts': 'Ctrl+Shift+N',
+        'title': '跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）',
+        'focused': True,
+        'activeIsButton': True,
+    }
