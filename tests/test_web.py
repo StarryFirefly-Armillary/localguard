@@ -13332,3 +13332,87 @@ def test_ui_quick_review_syncs_queue_progress_and_jump_button():
         'percent': '100%', 'valueNow': '100',
         'buttonText': '无待复核', 'buttonDisabled': True,
     }
+
+
+def test_ui_jump_next_unreviewed_cycles_filtered_issues_when_queue_toggle_on():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        classList: {add() {}, remove() {}, toggle() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) {
+          (this.listeners[type] ||= []).push(listener);
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title, reviewStatus) => ({id: id.repeat(32), title,
+        severity: 'high', review_status: reviewStatus, category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b', 'unreviewed');
+      const second = issue('c', 'Finding c', 'unreviewed');
+      const confirmed = issue('d', 'Finding d', 'confirmed');
+      state.ready = true;
+      state.reviews = new Map([[confirmed.id, 'confirmed']]);
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [first, second, confirmed]};
+      issues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      loadReviewHistory = () => {};
+      setUnreviewedOnly(true);
+      const list = document.getElementById('issues-list');
+      renderIssues = () => {
+        const cards = visibleIssues().map((item) => issueCard(item));
+        const focusable = [];
+        const collect = (node) => {
+          if (!node || typeof node !== 'object') return;
+          if (node.dataset?.focusKey) focusable.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        cards.forEach(collect);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+        renderJumpNextUnreviewedButton();
+      };
+      renderIssues();
+      const visibleIds = visibleIssues().map((item) => item.id);
+      const selected = [];
+      for (let step = 0; step < 3; step += 1) {
+        jumpToNextUnreviewed();
+        selected.push(state.selectedIssue);
+      }
+      const button = document.getElementById('jump-next-unreviewed');
+      return {visibleIds, selected, buttonText: button.textContent, buttonDisabled: button.disabled};
+    ''')
+    assert result['visibleIds'] == ['b' * 32, 'c' * 32]
+    assert result['selected'] == ['b' * 32, 'c' * 32, 'b' * 32]
+    assert result['buttonText'] == '下一待复核'
+    assert result['buttonDisabled'] is False
