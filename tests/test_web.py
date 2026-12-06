@@ -13224,3 +13224,111 @@ def test_ui_quick_review_keeps_selection_then_jump_moves_highlight():
     assert result['afterJump']['firstSelected'] is False
     assert result['afterJump']['secondSelected'] is True
     assert result['afterJump']['activeFocusKey'] == f"select:{'c' * 32}"
+
+
+def test_ui_quick_review_syncs_queue_progress_and_jump_button():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        classList: {add() {}, remove() {}, toggle() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) {
+          (this.listeners[type] ||= []).push(listener);
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      request = async () => ({reviewed_at: '2026-12-06', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      let cards = [];
+      renderIssues = () => {
+        cards = [issueCard(first), issueCard(second)];
+        renderIssueQueueProgress();
+      };
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      const bar = document.getElementById('issue-queue-progress');
+      const snapshot = () => ({
+        label: document.getElementById('issue-queue-progress-label').textContent,
+        percent: document.getElementById('issue-queue-progress-percent').textContent,
+        valueNow: bar.getAttribute('aria-valuenow'),
+        buttonText: button.textContent, buttonDisabled: button.disabled
+      });
+      return (async () => {
+        renderIssues();
+        const initial = snapshot();
+        await findFocus(cards[0], `quick-review:${first.id}:confirmed`).listeners.click[0]();
+        const afterFirst = snapshot();
+        await findFocus(cards[1], `quick-review:${second.id}:confirmed`).listeners.click[0]();
+        const afterSecond = snapshot();
+        return {initial, afterFirst, afterSecond};
+      })();
+    ''')
+    assert result['initial'] == {
+        'label': '待复核 2 / 总数 2，已确认 0，误报 0',
+        'percent': '0%', 'valueNow': '0',
+        'buttonText': '下一待复核', 'buttonDisabled': False,
+    }
+    assert result['afterFirst'] == {
+        'label': '待复核 1 / 总数 2，已确认 1，误报 0',
+        'percent': '50%', 'valueNow': '50',
+        'buttonText': '下一待复核', 'buttonDisabled': False,
+    }
+    assert result['afterSecond'] == {
+        'label': '待复核 0 / 总数 2，已确认 2，误报 0',
+        'percent': '100%', 'valueNow': '100',
+        'buttonText': '无待复核', 'buttonDisabled': True,
+    }
