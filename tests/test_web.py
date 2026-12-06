@@ -13992,3 +13992,66 @@ def test_ui_jump_skip_count_updates_immediately_without_timer_clear():
     assert '· 已跳过 1 条' in result['statuses'][1]
     assert '· 已跳过 2 条' in result['statuses'][2]
     assert result['finalStatus'] == result['statuses'][2]
+
+
+def test_ui_jump_status_uses_latest_full_message_without_concatenation():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      const list = document.getElementById('issues-list');
+      const focusable = [first, second].map((item) => {
+        const target = makeElement('input');
+        target.dataset.focusKey = `select:${item.id}`;
+        return target;
+      });
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+      renderIssues = () => {};
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      for (let step = 0; step < 3; step += 1) jumpToNextUnreviewed();
+      const statusText = queueStatus.textContent;
+      return {
+        text: statusText,
+        jumpPrefixCount: (statusText.match(/已跳到：/g) || []).length,
+        findingCount: (statusText.match(/Finding /g) || []).length,
+        selectedIssue: state.selectedIssue
+      };
+    ''')
+    assert result['selectedIssue'] == 'b' * 32
+    assert result['text'] == '已跳到：Finding b（src/b.py:11）· 待复核 · 高危 · 已跳过 2 条'
+    assert result['jumpPrefixCount'] == 1
+    assert result['findingCount'] == 1
