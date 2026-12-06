@@ -1776,22 +1776,19 @@
     return `${text(location.path).trim()}:${Number(text(location.line).trim())}`;
   }
   let issueCopyTimer = null;
-  function setIssueCopyStatus(message, failed = false, visuallyHidden = false) {
+  function setIssueCopyStatus(message, failed = false, visuallyHidden = false, skipAnnounce = false) {
     const status = $('issue-copy-status');
     if (!status) return;
-    const queueStatus = visuallyHidden ? $('issue-queue-progress-status') : null;
     status.textContent = message;
     status.classList.toggle('error', failed);
     status.classList.toggle('visually-hidden', visuallyHidden);
-    if (queueStatus) queueStatus.textContent = message;
-    announce(message);
+    if (!skipAnnounce) announce(message);
     if (issueCopyTimer) clearTimeout(issueCopyTimer);
     issueCopyTimer = setTimeout(() => {
       if (status.textContent !== message) return;
       status.textContent = '';
       status.classList.remove('error');
       status.classList.remove('visually-hidden');
-      if (queueStatus && queueStatus.textContent === message) queueStatus.textContent = '';
     }, 3000);
   }
   async function copyIssueLocation(issue, button) {
@@ -2557,7 +2554,7 @@
     const details = `· ${reviewStatusLabel(reviewOf(issue))} · ${SEVERITIES[severity(issue)]}`;
     jumpSkipCount = hadPreviousSelection ? jumpSkipCount + 1 : 0;
     const skipped = jumpSkipCount > 0 ? ` · 已跳过 ${jumpSkipCount} 条` : '';
-    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}${skipped}`, false, true);
+    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}${skipped}`, false, true, true);
     return true;
   }
   function queueProgressCsvFilename(auditId) {
