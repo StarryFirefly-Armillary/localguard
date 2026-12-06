@@ -14415,3 +14415,73 @@ def test_ui_jump_button_disabled_state_has_native_aria_semantics():
     ''')
     assert result['enabled'] == {'text': '下一待复核', 'disabled': False, 'ariaDisabled': False}
     assert result['disabled'] == {'text': '无待复核', 'disabled': True, 'ariaDisabled': False}
+
+
+def test_ui_jump_button_keeps_title_when_disabled():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {}, isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        focus() { globalThis.document.activeElement = this; },
+        scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      button.textContent = '下一待复核';
+      button.setAttribute('title', '跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）');
+      button.disabled = true;
+      const pending = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      state.audit.issues = [];
+      renderJumpNextUnreviewedButton();
+      const disabled = {
+        text: button.textContent,
+        disabled: button.disabled,
+        title: button.getAttribute('title')
+      };
+      state.audit.issues = [pending];
+      renderJumpNextUnreviewedButton();
+      const enabled = {
+        text: button.textContent,
+        disabled: button.disabled,
+        title: button.getAttribute('title')
+      };
+      return {disabled, enabled};
+    ''')
+    expected_title = '跳到当前可见问题中的下一条待复核（Ctrl+Shift+N）'
+    assert result['disabled'] == {
+        'text': '无待复核',
+        'disabled': True,
+        'title': expected_title,
+    }
+    assert result['enabled'] == {
+        'text': '下一待复核',
+        'disabled': False,
+        'title': expected_title,
+    }
