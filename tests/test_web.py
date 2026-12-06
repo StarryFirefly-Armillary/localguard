@@ -14193,3 +14193,78 @@ def test_ui_jump_status_is_visually_hidden_until_timer_clears():
         'visuallyHidden': True,
     }
     assert result['after'] == {'text': '', 'visuallyHidden': False}
+
+
+def test_ui_copy_status_overrides_jump_visually_hidden_state():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const classes = new Set();
+        return {
+          tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+          dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+          classList: {
+            toggle(name, force) {
+              const shouldAdd = force === undefined ? !classes.has(name) : force === true;
+              if (shouldAdd) classes.add(name);
+              else classes.delete(name);
+            },
+            add(name) { classes.add(name); },
+            remove(name) { classes.delete(name); },
+            contains(name) { return classes.has(name); }
+          },
+          append(...children) { this.children.push(...children); },
+          replaceChildren(...children) { this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      renderIssues = () => {};
+      const status = document.getElementById('issue-copy-status');
+      jumpToNextUnreviewed();
+      const afterJump = {
+        text: status.textContent,
+        visuallyHidden: status.classList.contains('visually-hidden')
+      };
+      setIssueCopyStatus('已复制');
+      const afterCopy = {
+        text: status.textContent,
+        visuallyHidden: status.classList.contains('visually-hidden')
+      };
+      return {afterJump, afterCopy};
+    ''')
+    assert result['afterJump'] == {
+        'text': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+        'visuallyHidden': True,
+    }
+    assert result['afterCopy'] == {'text': '已复制', 'visuallyHidden': False}
