@@ -954,6 +954,7 @@
     state.issueSignature = '';
     state.issueRenderLimit = ISSUE_PAGE_SIZE;
     state.issuePageSignature = '';
+    resetJumpSkipCount();
     state.treeEpoch += 1;
     state.treeRoot = '';
     state.treeEntries = [];
@@ -1778,9 +1779,11 @@
   function setIssueCopyStatus(message, failed = false, visuallyHidden = false) {
     const status = $('issue-copy-status');
     if (!status) return;
+    const queueStatus = visuallyHidden ? $('issue-queue-progress-status') : null;
     status.textContent = message;
     status.classList.toggle('error', failed);
     status.classList.toggle('visually-hidden', visuallyHidden);
+    if (queueStatus) queueStatus.textContent = message;
     announce(message);
     if (issueCopyTimer) clearTimeout(issueCopyTimer);
     issueCopyTimer = setTimeout(() => {
@@ -1788,6 +1791,7 @@
       status.textContent = '';
       status.classList.remove('error');
       status.classList.remove('visually-hidden');
+      if (queueStatus && queueStatus.textContent === message) queueStatus.textContent = '';
     }, 3000);
   }
   async function copyIssueLocation(issue, button) {
@@ -1976,6 +1980,7 @@
   }
   function setUnreviewedOnly(value) {
     state.unreviewedOnly = value === true;
+    resetJumpSkipCount();
     const control = $('unreviewed-only');
     if (control) control.checked = state.unreviewedOnly;
   }
@@ -2462,6 +2467,8 @@
     };
   }
   let lastIssueQueueProgressAnnouncement = '';
+  let jumpSkipCount = 0;
+  function resetJumpSkipCount() { jumpSkipCount = 0; }
   function renderIssueQueueProgress() {
     if (typeof document === 'undefined') return;
     const progress = issueQueueProgress();
@@ -2533,6 +2540,8 @@
     const issue = nextUnreviewedVisibleIssue();
     if (!issue) return false;
     const id = text(issue.id);
+    const hadPreviousSelection = Boolean(state.selectedIssue)
+      && visibleIssues().some((item) => text(item.id) === state.selectedIssue);
     ensureIssueGroupExpanded(issue);
     state.selectedIssue = id;
     renderIssues();
@@ -2546,7 +2555,9 @@
     }
     const location = issueCopyLocationText(issue);
     const details = `· ${reviewStatusLabel(reviewOf(issue))} · ${SEVERITIES[severity(issue)]}`;
-    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}`, false, true);
+    jumpSkipCount = hadPreviousSelection ? jumpSkipCount + 1 : 0;
+    const skipped = jumpSkipCount > 0 ? ` · 已跳过 ${jumpSkipCount} 条` : '';
+    setIssueCopyStatus(`已跳到：${text(issue.title, id)}${location ? `（${location}）${details}` : ` ${details}`}${skipped}`, false, true);
     return true;
   }
   function queueProgressCsvFilename(auditId) {
@@ -2870,6 +2881,7 @@
     if (signature !== state.issuePageSignature) {
       state.issueRenderLimit = ISSUE_PAGE_SIZE;
       state.issuePageSignature = signature;
+      resetJumpSkipCount();
     }
     const pageItems = filtered.slice(0, state.issueRenderLimit);
     const pageIds = new Set(pageItems.map((issue) => issue.id));

@@ -12427,12 +12427,12 @@ def test_ui_jump_next_unreviewed_shortcut_uses_single_announcement_path():
     }
     assert result['afterButton'] == {
         'handled': True,
-        'status': expected_status,
+        'status': expected_status + ' · 已跳过 1 条',
         'statusWrites': 2,
         'announces': 2,
         'selectedIssue': 'b' * 32,
     }
-    assert result['announcement'] == expected_status
+    assert result['announcement'] == expected_status + ' · 已跳过 1 条'
 
 
 def test_ui_jump_next_unreviewed_announcement_does_not_steal_focus():
@@ -13416,3 +13416,148 @@ def test_ui_jump_next_unreviewed_cycles_filtered_issues_when_queue_toggle_on():
     assert result['selected'] == ['b' * 32, 'c' * 32, 'b' * 32]
     assert result['buttonText'] == '下一待复核'
     assert result['buttonDisabled'] is False
+
+
+def test_ui_jump_next_unreviewed_adds_skip_count_to_queue_status():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', type: '', title: '',
+        placeholder: '', disabled: false, checked: false, hidden: false,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) {
+          (this.listeners[type] ||= []).push(listener);
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => [first, second];
+      visibleIssues = () => [first, second];
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      renderIssues = () => {
+        const focusable = [];
+        [first, second].forEach((item) => {
+          const card = issueCard(item);
+          const collect = (node) => {
+            if (!node || typeof node !== 'object') return;
+            if (node.dataset?.focusKey) focusable.push(node);
+            for (const child of node.children || []) collect(child);
+          };
+          collect(card);
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+      };
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      const copyStatus = document.getElementById('issue-copy-status');
+      const firstJump = jumpToNextUnreviewed();
+      const afterFirst = {queue: queueStatus.textContent, copy: copyStatus.textContent};
+      const secondJump = jumpToNextUnreviewed();
+      const afterSecond = {queue: queueStatus.textContent, copy: copyStatus.textContent};
+      setUnreviewedOnly(false);
+      const thirdJump = jumpToNextUnreviewed();
+      const afterReset = {queue: queueStatus.textContent, copy: copyStatus.textContent};
+      return {firstJump, secondJump, thirdJump, afterFirst, afterSecond, afterReset};
+    ''')
+    assert result['firstJump'] is True
+    assert result['secondJump'] is True
+    assert result['thirdJump'] is True
+    assert result['afterFirst'] == {
+        'queue': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+        'copy': '已跳到：Finding b（src/b.py:11）· 待复核 · 高危',
+    }
+    assert '· 已跳过 1 条' in result['afterSecond']['queue']
+    assert result['afterSecond']['queue'] == result['afterSecond']['copy']
+    assert '已跳过 2 条' not in result['afterReset']['queue']
+    assert '· 已跳过 1 条' in result['afterReset']['queue']
+
+
+def test_ui_jump_status_timer_clears_queue_status():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, options: [], focused: false,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append() {}, replaceChildren() {}, addEventListener() {},
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueGroupMode = () => 'flat';
+      isActive = () => false;
+      renderIssues = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      const copyStatus = document.getElementById('issue-copy-status');
+      jumpToNextUnreviewed();
+      const before = {queue: queueStatus.textContent, copy: copyStatus.textContent};
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          resolve({before, after: {queue: queueStatus.textContent, copy: copyStatus.textContent}});
+        }, 3100);
+      });
+    ''', real_timers=True)
+    assert result['before']['queue'].startswith('已跳到：Finding b')
+    assert result['before']['copy'] == result['before']['queue']
+    assert result['after'] == {'queue': '', 'copy': ''}
