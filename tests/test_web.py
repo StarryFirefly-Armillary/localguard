@@ -14485,3 +14485,50 @@ def test_ui_jump_button_keeps_title_when_disabled():
         'disabled': False,
         'title': expected_title,
     }
+
+
+def test_ui_jump_button_disabled_visual_style_matches_global_rule():
+    css = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'style.css').read_text(encoding='utf-8')
+    disabled_rule = next(line for line in css.splitlines() if 'button:disabled' in line)
+    assert 'cursor: not-allowed' in disabled_rule
+    assert 'opacity: .38' in disabled_rule
+    assert '#jump-next-unreviewed:disabled' not in css
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {}, isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        focus() { globalThis.document.activeElement = this; },
+        scrollIntoView() {},
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      state.ready = true;
+      state.reviews = new Map();
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: []};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      renderJumpNextUnreviewedButton();
+      return {disabled: button.disabled, text: button.textContent};
+    ''')
+    assert result == {'disabled': True, 'text': '无待复核'}
