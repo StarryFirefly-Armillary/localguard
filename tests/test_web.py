@@ -13834,3 +13834,100 @@ def test_ui_jump_skip_count_resets_on_audit_switch():
     assert result['afterSwitch']['visibleIds'] == ['b' * 32, 'c' * 32]
     assert result['afterSwitch']['selectedIssue'] == 'b' * 32
     assert '已跳过' not in result['afterSwitch']['status']
+
+
+def test_ui_jump_skip_count_is_not_persisted_with_filter_state():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const stored = {};
+      globalThis.localStorage = {
+        setItem(key, value) { stored[key] = value; },
+        getItem(key) { return stored[key] ?? null; },
+        removeItem(key) { delete stored[key]; }
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.groupSummaryText = '';
+      state.issueGroupMode = 'flat';
+      state.issueSort = 'risk';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      combinedIssueSearchValue = () => '';
+      issueGroupMode = () => 'flat';
+      issueSortMode = () => 'risk';
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      renderIssues = () => {
+        const focusable = visibleIssues().map((item) => {
+          const target = makeElement('input');
+          target.dataset.focusKey = `select:${item.id}`;
+          return target;
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+      };
+      jumpToNextUnreviewed();
+      jumpToNextUnreviewed();
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      saveIssueFilterState();
+      const key = issueFilterStateKey('audit-1');
+      const saved = JSON.parse(stored[key]);
+      return {
+        key,
+        status: queueStatus.textContent,
+        selectedIssue: state.selectedIssue,
+        hasJumpSkipCount: Object.prototype.hasOwnProperty.call(saved, 'jumpSkipCount'),
+        hasSelectedIssue: Object.prototype.hasOwnProperty.call(saved, 'selectedIssue'),
+        severity: saved.severity,
+        unreviewedOnly: saved.unreviewedOnly
+      };
+    ''')
+    assert result['key'] == 'localguard.issueFilterState.v1:audit-1'
+    assert '· 已跳过 1 条' in result['status']
+    assert result['selectedIssue'] == 'c' * 32
+    assert result['hasJumpSkipCount'] is False
+    assert result['hasSelectedIssue'] is False
+    assert result['severity'] == 'all'
+    assert result['unreviewedOnly'] is False
