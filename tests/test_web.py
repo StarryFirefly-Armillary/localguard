@@ -13623,3 +13623,121 @@ def test_ui_jump_skip_count_accumulates_across_cycling_jumps():
     assert '已跳过' not in result['snapshots'][0]['status']
     assert '· 已跳过 1 条' in result['snapshots'][1]['status']
     assert '· 已跳过 2 条' in result['snapshots'][2]['status']
+
+
+def test_ui_jump_skip_count_resets_on_severity_filter_change():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+        indeterminate: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        contains(node) {
+          if (!node || typeof node !== 'object') return false;
+          if (node === this) return true;
+          return this.children.some((child) => child.contains ? child.contains(node) : child === node);
+        },
+        querySelectorAll(selector) {
+          if (selector !== '[data-focus-key]') return [];
+          const output = [];
+          const collect = (node) => {
+            if (!node || typeof node !== 'object') return;
+            if (node.dataset?.focusKey) output.push(node);
+            for (const child of node.children || []) collect(child);
+          };
+          this.children.forEach(collect);
+          return output;
+        },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title, severity) => ({id: id.repeat(32), title, severity,
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b', 'high');
+      const second = issue('c', 'Finding c', 'high');
+      const third = issue('d', 'Finding d', 'medium');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.selectedIssues = new Set();
+      state.expandedIssues = new Set();
+      state.issueCollapsedGroups = new Set();
+      state.selectedIssue = '';
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.issueGroupMode = 'flat';
+      state.issueSort = 'risk';
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [first, second, third]};
+      issues = () => state.audit.issues;
+      issueFilters = () => ({severity: state.severity, review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      sortIssuesByMode = (list) => list;
+      issueDisplayItems = () => visibleIssues();
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      issueSortMode = () => 'risk';
+      issueLoadMoreDisabled = () => true;
+      populateFindingFilters = () => {};
+      renderIssuePaginationNav = () => {};
+      issueReviewProgress = () => ({reviewed: 0, total: 3, percent: 0});
+      renderSeverityReviewProgress = () => {};
+      selectedVisibleIssueIds = () => [];
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      saveIssueGroupState = () => {};
+      saveIssueFilterState = () => {};
+      loadReviewHistory = () => {};
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      renderIssues();
+      jumpToNextUnreviewed();
+      jumpToNextUnreviewed();
+      const beforeFilter = {
+        selectedIssue: state.selectedIssue,
+        status: queueStatus.textContent,
+        visibleIds: visibleIssues().map((item) => item.id)
+      };
+      state.severity = 'medium';
+      renderIssues();
+      jumpToNextUnreviewed();
+      const afterFilter = {
+        selectedIssue: state.selectedIssue,
+        status: queueStatus.textContent,
+        visibleIds: visibleIssues().map((item) => item.id)
+      };
+      return {beforeFilter, afterFilter};
+    ''')
+    assert result['beforeFilter']['selectedIssue'] == 'c' * 32
+    assert '· 已跳过 1 条' in result['beforeFilter']['status']
+    assert result['afterFilter']['visibleIds'] == ['d' * 32]
+    assert result['afterFilter']['selectedIssue'] == 'd' * 32
+    assert '已跳过' not in result['afterFilter']['status']
