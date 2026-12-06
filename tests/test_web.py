@@ -13741,3 +13741,96 @@ def test_ui_jump_skip_count_resets_on_severity_filter_change():
     assert result['afterFilter']['visibleIds'] == ['d' * 32]
     assert result['afterFilter']['selectedIssue'] == 'd' * 32
     assert '已跳过' not in result['afterFilter']['status']
+
+
+def test_ui_jump_skip_count_resets_on_audit_switch():
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tag, id: '', className: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, title) => ({id: id.repeat(32), title, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b', 'Finding b');
+      const second = issue('c', 'Finding c');
+      const otherFirst = issue('e', 'Finding e');
+      const otherSecond = issue('f', 'Finding f');
+      state.ready = true;
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      isActive = () => false;
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => issues();
+      issueGroupMode = () => 'flat';
+      const list = document.getElementById('issues-list');
+      renderIssues = () => {
+        const focusable = visibleIssues().map((item) => {
+          const target = makeElement('input');
+          target.dataset.focusKey = `select:${item.id}`;
+          return target;
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusable : [];
+      };
+      const auditOne = {audit_id: 'audit-1', status: 'completed', issues: [first, second]};
+      const auditTwo = {audit_id: 'audit-2', status: 'completed', issues: [otherFirst, otherSecond]};
+      const queueStatus = document.getElementById('issue-queue-progress-status');
+      adoptAudit(auditOne);
+      jumpToNextUnreviewed();
+      jumpToNextUnreviewed();
+      const beforeSwitch = {
+        selectedIssue: state.selectedIssue,
+        status: queueStatus.textContent,
+        auditId: state.audit.audit_id
+      };
+      adoptAudit(auditTwo);
+      adoptAudit(auditOne);
+      jumpToNextUnreviewed();
+      const afterSwitch = {
+        selectedIssue: state.selectedIssue,
+        status: queueStatus.textContent,
+        auditId: state.audit.audit_id,
+        visibleIds: visibleIssues().map((item) => item.id)
+      };
+      return {beforeSwitch, afterSwitch};
+    ''')
+    assert result['beforeSwitch']['auditId'] == 'audit-1'
+    assert result['beforeSwitch']['selectedIssue'] == 'c' * 32
+    assert '· 已跳过 1 条' in result['beforeSwitch']['status']
+
+    assert result['afterSwitch']['auditId'] == 'audit-1'
+    assert result['afterSwitch']['visibleIds'] == ['b' * 32, 'c' * 32]
+    assert result['afterSwitch']['selectedIssue'] == 'b' * 32
+    assert '已跳过' not in result['afterSwitch']['status']
