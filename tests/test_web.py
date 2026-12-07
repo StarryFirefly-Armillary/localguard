@@ -14806,3 +14806,78 @@ def test_ui_jump_button_focus_moves_to_target_and_refreshes_button_state():
         'buttonText': '下一待复核',
         'buttonDisabled': False,
     }
+
+
+def test_ui_jump_does_not_mutate_batch_selection():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'state.selectedIssue = id;' in jump_body
+    assert 'selectedIssues' not in jump_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, type: '', title: '',
+        dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+        isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const pending = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.batchReviewing = false;
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      renderIssues = () => {};
+      jumpToNextUnreviewed();
+      const card = issueCard(pending);
+      const select = card.children[0].children.find((child) => child.className === 'issue-select');
+      return {
+        selectedIssue: state.selectedIssue,
+        selectedIssuesSize: state.selectedIssues.size,
+        selectChecked: select.checked,
+        selectType: select.type,
+        selectLabel: select.getAttribute('aria-label')
+      };
+    ''')
+    assert result == {
+        'selectedIssue': 'b' * 32,
+        'selectedIssuesSize': 0,
+        'selectChecked': False,
+        'selectType': 'checkbox',
+        'selectLabel': '选择问题：Finding b',
+    }
