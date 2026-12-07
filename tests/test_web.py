@@ -15206,3 +15206,138 @@ def test_ui_jump_selection_cursor_is_not_persisted():
     assert sorted(filter_keys) == result['restoredKeys']
     assert result['persistedHasCursor'] is False
     assert result['restoredHasCursor'] is False
+
+
+def test_ui_jump_highlight_coexists_with_quick_review_button():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'button.dataset.focusKey = `quick-review:${id}:${decision}`;' in card_body
+    assert "reviewIssue(id, decision)" in card_body
+
+    review_start = app_js.index('async function reviewIssue(')
+    review_end = app_js.index('\n  function ', review_start + 1)
+    review_body = app_js[review_start:review_end]
+    assert 'state.reviews.set(issueId, decision);' in review_body
+    assert 'renderIssues();' in review_body
+    assert 'state.selectedIssue' not in review_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b');
+      const second = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      request = async () => ({reviewed_at: '2026-12-06', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${first.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      let cards = [];
+      renderIssues = () => { cards = [issueCard(first), issueCard(second)]; };
+
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const hasSelected = (card) => String(card.className).split(' ').includes('selected');
+
+      return (async () => {
+        jumpToNextUnreviewed();
+        const beforeCard = cards.find((card) => hasSelected(card));
+        const beforeConfirm = findFocus(beforeCard, `quick-review:${first.id}:confirmed`);
+        const before = {
+          cursor: state.selectedIssue,
+          highlightedCount: cards.filter(hasSelected).length,
+          hasConfirmButton: Boolean(beforeConfirm),
+          confirmDisabled: beforeConfirm.disabled,
+          reviewSize: state.reviews.size
+        };
+        await beforeConfirm.listeners.click[0]();
+        const afterCard = cards.find((card) => hasSelected(card));
+        const after = {
+          cursor: state.selectedIssue,
+          highlightedCount: cards.filter(hasSelected).length,
+          review: state.reviews.get(first.id),
+          reviewSize: state.reviews.size,
+          confirmDisabled: findFocus(afterCard, `quick-review:${first.id}:confirmed`).disabled
+        };
+        return {before, after};
+      })();
+    ''')
+    assert result['before'] == {
+        'cursor': 'b' * 32,
+        'highlightedCount': 1,
+        'hasConfirmButton': True,
+        'confirmDisabled': False,
+        'reviewSize': 0,
+    }
+    assert result['after'] == {
+        'cursor': 'b' * 32,
+        'highlightedCount': 1,
+        'review': 'confirmed',
+        'reviewSize': 1,
+        'confirmDisabled': True,
+    }
