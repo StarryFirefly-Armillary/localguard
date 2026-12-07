@@ -15505,3 +15505,177 @@ def test_ui_jump_expands_group_and_renders_quick_review_in_highlighted_card():
         'targetHasSelected': True,
         'otherHasSelected': False,
     }
+
+
+def test_ui_jump_selected_card_coexists_with_group_toggle_row():
+    static_dir = Path(__file__).resolve().parents[1] / 'localguard' / 'static'
+    app_js = (static_dir / 'app.js').read_text(encoding='utf-8')
+    style_css = (static_dir / 'style.css').read_text(encoding='utf-8')
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert "node('button', 'button text-button issue-group-toggle'," in render_body
+    assert 'issueGroupLabel(group.name, group.items)' in render_body
+    assert 'toggle.dataset.focusKey = `issue-group:${key}`;' in render_body
+    assert "toggle.setAttribute('aria-expanded', String(!isIssueGroupCollapsed(key)));" in render_body
+
+    label_start = app_js.index('function issueGroupLabel(')
+    label_end = app_js.index('\n  function ', label_start + 1)
+    assert '`${name} ·' in app_js[label_start:label_end]
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    assert "state.selectedIssue === id ? ' selected' : ''" in app_js[card_start:card_end]
+
+    assert '.issue-group-toggle { font-weight: 600; }' in style_css
+    selected_start = style_css.index('.issue-card.selected {')
+    selected_end = style_css.index('}', selected_start)
+    assert 'box-shadow' in style_css[selected_start:selected_end]
+    assert '.issue-group-toggle.selected' not in style_css
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b');
+      const second = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'file';
+      // 复刻 renderIssues 分组渲染分支：toggle 用真实 node/issueGroupLabel 构造
+      let sections = [];
+      renderIssues = () => {
+        sections = [];
+        groupIssuesBy(state.audit.issues, 'file').forEach((group) => {
+          const key = issueGroupKey('file', group.name);
+          const section = makeElement('section');
+          const toggle = node('button', 'button text-button issue-group-toggle',
+            issueGroupLabel(group.name, group.items));
+          toggle.dataset.focusKey = `issue-group:${key}`;
+          toggle.dataset.issueGroupKey = key;
+          toggle.setAttribute('aria-expanded', String(!isIssueGroupCollapsed(key)));
+          section.append(toggle);
+          if (!isIssueGroupCollapsed(key)) {
+            group.items.forEach((item) => section.append(issueCard(item, '')));
+          }
+          sections.push({key, toggle, section});
+        });
+      };
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${first.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const hasSelected = (card) => Boolean(card) && String(card.className).split(' ').includes('selected');
+      const cardOf = (key) => {
+        for (const entry of sections) {
+          for (const child of entry.section.children || []) {
+            if (findFocus(child, key)) return {entry, card: child};
+          }
+        }
+        return null;
+      };
+      const toggleOf = (key) => sections.find((entry) => entry.key === key)?.toggle;
+
+      return (() => {
+        renderIssues();
+        const beforeToggle = toggleOf('file:src/b.py');
+        const before = {
+          collapsed: state.issueCollapsedGroups.has('file:src/b.py'),
+          toggleExpanded: beforeToggle.attrs['aria-expanded'],
+          hasTargetCard: Boolean(cardOf(`select:${first.id}`))
+        };
+        jumpToNextUnreviewed();
+        const found = cardOf(`select:${first.id}`);
+        const toggle = toggleOf('file:src/b.py');
+        const after = {
+          cursor: state.selectedIssue,
+          targetHasSelected: hasSelected(found.card),
+          targetGroupKey: found.entry.key,
+          toggleExists: Boolean(toggle),
+          toggleHasToggleClass: String(toggle.className).split(' ').includes('issue-group-toggle'),
+          toggleHasSelected: hasSelected(toggle),
+          toggleTextHasGroupName: String(toggle.textContent).includes('src/b.py'),
+          toggleExpanded: toggle.attrs['aria-expanded']
+        };
+        return {before, after};
+      })();
+    ''')
+    assert result['before'] == {
+        'collapsed': True,
+        'toggleExpanded': 'false',
+        'hasTargetCard': False,
+    }
+    assert result['after'] == {
+        'cursor': 'b' * 32,
+        'targetHasSelected': True,
+        'targetGroupKey': 'file:src/b.py',
+        'toggleExists': True,
+        'toggleHasToggleClass': True,
+        'toggleHasSelected': False,
+        'toggleTextHasGroupName': True,
+        'toggleExpanded': 'true',
+    }
