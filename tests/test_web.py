@@ -14731,3 +14731,78 @@ def test_ui_jump_button_space_click_matches_enter_activation():
         'targetFocused': True,
         'activeIsTarget': True,
     }
+
+
+def test_ui_jump_button_focus_moves_to_target_and_refreshes_button_state():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    assert 'renderJumpNextUnreviewedButton();' in app_js[render_start:render_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, options: [], focused: false,
+        children: [], listeners: {}, isContentEditable: false,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const button = document.getElementById('jump-next-unreviewed');
+      button.addEventListener('click', () => jumpToNextUnreviewed());
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b');
+      const second = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${first.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      renderIssues = () => { renderJumpNextUnreviewedButton(); };
+      renderJumpNextUnreviewedButton();
+      document.activeElement = button;
+      button.listeners.click[0]({type: 'click', key: 'Enter', currentTarget: button});
+      return {
+        selectedIssue: state.selectedIssue,
+        activeIsButton: document.activeElement === button,
+        activeIsTarget: document.activeElement === target,
+        targetFocused: Boolean(target.focused),
+        buttonText: button.textContent,
+        buttonDisabled: button.disabled
+      };
+    ''')
+    assert result == {
+        'selectedIssue': 'b' * 32,
+        'activeIsButton': False,
+        'activeIsTarget': True,
+        'targetFocused': True,
+        'buttonText': '下一待复核',
+        'buttonDisabled': False,
+    }
