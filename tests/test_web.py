@@ -15095,3 +15095,114 @@ def test_ui_jump_card_highlight_and_focused_control_share_issue():
         'activeIsTargetSelect': True,
         'targetSelectFocused': True,
     }
+
+
+def test_ui_jump_selection_cursor_is_not_persisted():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    save_start = app_js.index('function saveIssueFilterState(')
+    save_end = app_js.index('\n  function ', save_start + 1)
+    save_body = app_js[save_start:save_end]
+    assert 'selectedIssue' not in save_body
+
+    load_start = app_js.index('function loadIssueFilterState(')
+    load_end = app_js.index('\n  function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'selectedIssue' not in load_body
+
+    restore_start = app_js.index('function restoreIssueFilterState(')
+    restore_end = app_js.index('\n  function ', restore_start + 1)
+    restore_body = app_js[restore_start:restore_end]
+    assert 'state.selectedIssue' not in restore_body
+
+    result = run_ui('''
+      const store = new Map();
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        dataset: {}, attrs: {}, options: [], focused: false, children: [], listeners: {},
+        isContentEditable: false, scrollTop: 0,
+        classList: {toggle() {}, remove() {}, add() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id === 'rule-filter' ? 'INPUT' : '');
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const pending = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.batchReviewing = false;
+      state.severity = 'all';
+      state.groupSummaryText = '';
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      populateFindingFilters([pending]);
+
+      const list = document.getElementById('issues-list');
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${pending.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [target] : [];
+      renderIssues = () => {};
+
+      jumpToNextUnreviewed();
+      const cursorAfterJump = state.selectedIssue;
+      const highlightBeforeRefresh = issueCard(pending).className.split(' ').includes('selected');
+
+      saveIssueFilterState();
+      const persisted = JSON.parse(localStorage.getItem(issueFilterStateKey('audit-1')));
+
+      // 刷新语义：读取持久化筛选并重置会话游标（loadAudit 的行为）
+      const restored = loadIssueFilterState('audit-1');
+      state.selectedIssue = '';
+      const highlightAfterRefresh = issueCard(pending).className.split(' ').includes('selected');
+
+      return {
+        cursorAfterJump,
+        highlightBeforeRefresh,
+        highlightAfterRefresh,
+        persistedKeys: Object.keys(persisted).sort(),
+        restoredKeys: Object.keys(restored).sort(),
+        persistedHasCursor: 'selectedIssue' in persisted,
+        restoredHasCursor: 'selectedIssue' in restored
+      };
+    ''')
+    filter_keys = ['groupSummary', 'mode', 'review', 'rule_id', 'scanner', 'search',
+                   'severity', 'sort', 'triage', 'unreviewedOnly']
+    assert result['cursorAfterJump'] == 'b' * 32
+    assert result['highlightBeforeRefresh'] is True
+    assert result['highlightAfterRefresh'] is False
+    assert sorted(filter_keys) == result['persistedKeys']
+    assert sorted(filter_keys) == result['restoredKeys']
+    assert result['persistedHasCursor'] is False
+    assert result['restoredHasCursor'] is False
