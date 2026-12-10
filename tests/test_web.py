@@ -17577,3 +17577,168 @@ def test_ui_jump_survives_group_toggle_and_reopens_same_target():
         'toggleExpanded': 'true',
         'focusKey': 'select:' + 'b' * 32,
     }
+
+
+def test_ui_jump_follows_search_filter_and_resets_skip_count():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    disabled_start = app_js.index('function jumpNextUnreviewedDisabled(')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    disabled_body = app_js[disabled_start:disabled_end]
+    assert '!issues().length' in disabled_body
+    assert '!nextUnreviewedVisibleIssue()' in disabled_body
+
+    button_start = app_js.index('function renderJumpNextUnreviewedButton(')
+    button_end = app_js.index('\n  function ', button_start + 1)
+    assert "hasUnreviewed ? '下一待复核' : '无待复核'" in app_js[button_start:button_end]
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'const signature = issuePageSignature(filtered);' in render_body
+    assert render_body.index('resetJumpSkipCount();') > render_body.index('const signature = issuePageSignature(filtered);')
+
+    next_start = app_js.index('function nextUnreviewedVisibleIssue(')
+    next_end = app_js.index('\n  function ', next_start + 1)
+    assert 'visibleIssues().filter' in app_js[next_start:next_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        contains() { return false; },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b');
+      const second = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      announce = () => {};
+      populateFindingFilters = () => {};
+      renderIssuePaginationNav = () => {};
+      issueReviewProgress = () => ({reviewed: 0, total: 2, percent: 0});
+      renderSeverityReviewProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      saveIssueGroupState = () => {};
+      saveIssueFilterState = () => {};
+      const list = document.getElementById('issues-list');
+      const jumpButton = document.getElementById('jump-next-unreviewed');
+      let visibleIds = [first.id, second.id];
+      visibleIssues = () => state.audit.issues.filter((item) => visibleIds.includes(item.id));
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        const output = [];
+        const collect = (node) => {
+          if (!node || typeof node !== 'object') return;
+          if (node.dataset?.focusKey) output.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        list.children.forEach(collect);
+        return output;
+      };
+      const snapshot = () => ({
+        disabled: jumpButton.disabled,
+        text: jumpButton.textContent,
+        skipCount: jumpSkipCount,
+        cursor: state.selectedIssue,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      });
+
+      renderIssues();
+      jumpToNextUnreviewed();
+      jumpToNextUnreviewed();
+      const afterTwoJumps = snapshot();
+
+      visibleIds = [first.id];
+      renderIssues();
+      const afterFiltered = snapshot();
+      const filteredJump = jumpToNextUnreviewed();
+      const afterFilteredJump = snapshot();
+
+      visibleIds = [];
+      renderIssues();
+      const afterEmptyFilter = snapshot();
+      const emptyJump = jumpToNextUnreviewed();
+      return {afterTwoJumps, afterFiltered, filteredJump, afterFilteredJump,
+        afterEmptyFilter, emptyJump};
+    ''')
+    assert result['afterTwoJumps'] == {
+        'disabled': False,
+        'text': '下一待复核',
+        'skipCount': 1,
+        'cursor': 'c' * 32,
+        'focusKey': 'select:' + 'c' * 32,
+    }
+    assert result['afterFiltered'] == {
+        'disabled': False,
+        'text': '下一待复核',
+        'skipCount': 0,
+        'cursor': 'c' * 32,
+        'focusKey': 'select:' + 'c' * 32,
+    }
+    assert result['filteredJump'] is True
+    assert result['afterFilteredJump'] == {
+        'disabled': False,
+        'text': '下一待复核',
+        'skipCount': 0,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['afterEmptyFilter'] == {
+        'disabled': True,
+        'text': '无待复核',
+        'skipCount': 0,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['emptyJump'] is False
