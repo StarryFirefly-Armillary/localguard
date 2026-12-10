@@ -17742,3 +17742,123 @@ def test_ui_jump_follows_search_filter_and_resets_skip_count():
         'focusKey': 'select:' + 'b' * 32,
     }
     assert result['emptyJump'] is False
+
+
+def test_ui_jump_highlight_keeps_triage_badge_on_card():
+    static_dir = Path(__file__).resolve().parents[1] / 'localguard' / 'static'
+    app_js = (static_dir / 'app.js').read_text(encoding='utf-8')
+    triage_js = (static_dir / 'triage-status.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    triage_block = card_body[card_body.index('    const triage = issue.triage;'):]
+    triage_block = triage_block[:triage_block.index('\n    }')]
+    assert 'window.TriageStatus.badgeOf(triage)' in triage_block
+    assert 'selectedIssue' not in triage_block
+    assert "likely_true: '模型：可能是真的'" in triage_js
+
+    result = run_ui('globalThis.window = globalThis;\n' + triage_js + '''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', triage: {triage_status: 'scored', verdict: 'likely_true'},
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = card.children[0].children.filter((child) => child.dataset?.focusKey);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findBadge = (node) => {
+        if (!node || typeof node !== 'object') return null;
+        if (String(node.className || '').includes('badge triage-likely_true')) return node;
+        for (const child of node.children || []) {
+          const found = findBadge(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const badge = findBadge(card);
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          badgeExists: Boolean(badge),
+          badgeClass: badge?.className,
+          badgeText: badge?.textContent,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const before = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const after = snapshot();
+      return {before, after, jump, cursor: state.selectedIssue};
+    ''')
+    assert result['jump'] is True
+    assert result['cursor'] == 'b' * 32
+    assert result['before'] == {
+        'cardSelected': False,
+        'badgeExists': True,
+        'badgeClass': 'badge triage-likely_true',
+        'badgeText': '模型：可能是真的',
+        'focusKey': '',
+    }
+    assert result['after'] == {
+        'cardSelected': True,
+        'badgeExists': True,
+        'badgeClass': 'badge triage-likely_true',
+        'badgeText': '模型：可能是真的',
+        'focusKey': 'select:' + 'b' * 32,
+    }
