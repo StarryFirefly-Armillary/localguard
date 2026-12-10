@@ -16933,3 +16933,117 @@ def test_ui_jump_selected_card_keeps_copy_location_button_enabled():
     assert '复制定位' in result['copyLabel']
     assert result['copyDisabled'] is False
     assert result['copyHasClickHandler'] is True
+
+
+def test_ui_jump_highlight_is_visually_separate_from_checkbox_checked():
+    static_dir = Path(__file__).resolve().parents[1] / 'localguard' / 'static'
+    app_js = (static_dir / 'app.js').read_text(encoding='utf-8')
+    style_css = (static_dir / 'style.css').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'select.checked = state.selectedIssues.has(id);' in card_body
+
+    selected_start = style_css.index('.issue-card.selected {')
+    selected_rule = style_css[selected_start:style_css.index('}', selected_start)]
+    assert 'box-shadow' in selected_rule
+    checkbox_rules = [line for line in style_css.splitlines()
+                      if 'input[type="checkbox"]' in line or '.issue-select' in line]
+    assert checkbox_rules
+    assert all('.selected' not in line for line in checkbox_rules)
+    assert '.issue-card.selected .issue-select' not in style_css
+    assert '.issue-select.selected' not in style_css
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = card.children[0].children.filter((child) => child.dataset?.focusKey);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const checkbox = () => card.children[0].children.find((child) => child.className === 'issue-select');
+      const hasSelectedClass = () => String(card.className).split(' ').includes('selected');
+
+      renderIssues();
+      jumpToNextUnreviewed();
+      const afterJump = {
+        selectedIssue: state.selectedIssue,
+        cardSelected: hasSelectedClass(),
+        checkboxChecked: checkbox().checked,
+        checkboxDisabled: checkbox().disabled
+      };
+      // 批量勾选与卡片高亮来自不同状态，可同时存在
+      state.selectedIssues.add(target.id);
+      renderIssues();
+      const coexisting = {
+        cardSelected: hasSelectedClass(),
+        checkboxChecked: checkbox().checked
+      };
+      return {afterJump, coexisting};
+    ''')
+    assert result['afterJump'] == {
+        'selectedIssue': 'b' * 32,
+        'cardSelected': True,
+        'checkboxChecked': False,
+        'checkboxDisabled': False,
+    }
+    assert result['coexisting'] == {
+        'cardSelected': True,
+        'checkboxChecked': True,
+    }
