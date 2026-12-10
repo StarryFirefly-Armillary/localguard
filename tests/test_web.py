@@ -16820,3 +16820,116 @@ def test_ui_jump_group_mode_scrolls_target_into_center_and_keeps_scroll_top():
         'focusKey': 'select:' + 'b' * 32,
         'options': {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'},
     }]
+
+
+def test_ui_jump_selected_card_keeps_copy_location_button_enabled():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert "node('button', 'button text-button issue-copy-location', '复制定位')" in card_body
+    assert 'copyLocationButton.disabled = !issueCopyLocationText(issue);' in card_body
+    assert 'copyLocationButton.dataset.focusKey = `copy:${id}`;' in card_body
+    assert "`复制定位：${text(issue.title, id)}`" in card_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        for (const child of card.children[0].children) {
+          if (child.dataset?.focusKey) focusables.push(child);
+        }
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      renderIssues();
+      const handled = jumpToNextUnreviewed();
+      const copy = findByKey(card, `copy:${target.id}`);
+      return {
+        handled,
+        selectedIssue: state.selectedIssue,
+        hasSelectedClass: String(card.className).split(' ').includes('selected'),
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey,
+        copyExists: Boolean(copy),
+        copyClassName: copy?.className,
+        copyFocusKey: copy?.dataset?.focusKey,
+        copyLabel: copy?.attrs?.['aria-label'],
+        copyDisabled: copy?.disabled,
+        copyHasClickHandler: Boolean(copy?.listeners?.click?.length)
+      };
+    ''')
+    assert result['handled'] is True
+    assert result['selectedIssue'] == 'b' * 32
+    assert result['hasSelectedClass'] is True
+    assert result['focusKey'] == 'select:' + 'b' * 32
+    assert result['copyExists'] is True
+    assert 'issue-copy-location' in result['copyClassName']
+    assert result['copyFocusKey'] == 'copy:' + 'b' * 32
+    assert '复制定位' in result['copyLabel']
+    assert result['copyDisabled'] is False
+    assert result['copyHasClickHandler'] is True
