@@ -16150,3 +16150,161 @@ def test_ui_jump_next_unreviewed_adapts_rule_group():
         'review': 'confirmed',
         'targetHasSelected': True,
     }
+
+
+def test_ui_jump_next_unreviewed_flat_mode_keeps_collapse_state_untouched():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    expand_start = app_js.index('function ensureIssueGroupExpanded(')
+    expand_end = app_js.index('\n  function ', expand_start + 1)
+    expand_body = app_js[expand_start:expand_end]
+    assert "if (mode === 'flat') return false;" in expand_body
+    assert 'groupIssuesBy([issue], mode)[0]' in expand_body
+    assert 'state.issueCollapsedGroups.delete(issueGroupKey(mode, group.name))' in expand_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert jump_body.index('ensureIssueGroupExpanded(issue);') < jump_body.index('state.selectedIssue = id;')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'button.dataset.focusKey = `quick-review:${id}:${decision}`;' in card_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      const other = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      // 遗留的其他模式折叠态：平铺跳转既不应清理，也不应新增
+      const collapsedBefore = new Set(['file:src/b.py', 'rule:lg.rule.b']);
+      state.issueCollapsedGroups = new Set(collapsedBefore);
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [target, other]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      // 复刻真实 renderIssues 的平铺分支：所有问题直接渲染卡片
+      let cards = [];
+      renderIssues = () => {
+        cards = state.audit.issues.map((item) => issueCard(item, ''));
+      };
+      request = async () => ({reviewed_at: '2026-12-10', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      const selectTarget = makeElement('input');
+      selectTarget.dataset.focusKey = `select:${target.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [selectTarget] : [];
+
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const cardByKey = (key) => cards.find((card) => findFocus(card, key));
+      const hasSelected = (card) => Boolean(card) && String(card.className).split(' ').includes('selected');
+      const collapsedSnapshot = () => [...state.issueCollapsedGroups].sort();
+
+      return (async () => {
+        renderIssues();
+        const before = {
+          collapsed: collapsedSnapshot(),
+          targetHasSelected: hasSelected(cardByKey(`select:${target.id}`))
+        };
+        const expanded = ensureIssueGroupExpanded(target);
+        jumpToNextUnreviewed();
+        const targetCard = cardByKey(`select:${target.id}`);
+        const confirm = findFocus(targetCard, `quick-review:${target.id}:confirmed`);
+        const after = {
+          expanded,
+          collapsed: collapsedSnapshot(),
+          cursor: state.selectedIssue,
+          targetHasSelected: hasSelected(targetCard),
+          otherHasSelected: hasSelected(cardByKey(`select:${other.id}`)),
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey,
+          hasConfirmButton: Boolean(confirm),
+          confirmDisabled: confirm?.disabled
+        };
+        await confirm.listeners.click[0]();
+        const afterReview = {
+          review: state.reviews.get(target.id),
+          targetHasSelected: hasSelected(cardByKey(`select:${target.id}`))
+        };
+        return {before, after, afterReview};
+      })();
+    ''')
+    assert result['before'] == {
+        'collapsed': ['file:src/b.py', 'rule:lg.rule.b'],
+        'targetHasSelected': False,
+    }
+    assert result['after'] == {
+        'expanded': False,
+        'collapsed': ['file:src/b.py', 'rule:lg.rule.b'],
+        'cursor': 'b' * 32,
+        'targetHasSelected': True,
+        'otherHasSelected': False,
+        'focusKey': 'select:' + 'b' * 32,
+        'hasConfirmButton': True,
+        'confirmDisabled': False,
+    }
+    assert result['afterReview'] == {
+        'review': 'confirmed',
+        'targetHasSelected': True,
+    }
