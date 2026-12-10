@@ -15810,3 +15810,175 @@ def test_ui_jump_focus_skips_group_toggle_row_in_group_mode():
         'toggleExpanded': 'true',
         'targetHasSelected': True,
     }
+
+
+def test_ui_jump_next_unreviewed_adapts_review_status_group():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    group_start = app_js.index('function groupIssuesBy(')
+    group_end = app_js.index('\n  function ', group_start + 1)
+    group_body = app_js[group_start:group_end]
+    assert "mode === 'review_status' ? issueReviewStatusGroup(issue)" in group_body
+    assert "const statusOrder = ['未复核', '已确认', '误报'];" in group_body
+
+    status_start = app_js.index('function issueReviewStatusGroup(')
+    status_end = app_js.index('\n  function ', status_start + 1)
+    status_body = app_js[status_start:status_end]
+    assert "=== 'confirmed' ? '已确认'" in status_body
+    assert "=== 'false_positive' ? '误报' : '未复核'" in status_body
+
+    expand_start = app_js.index('function ensureIssueGroupExpanded(')
+    expand_end = app_js.index('\n  function ', expand_start + 1)
+    expand_body = app_js[expand_start:expand_end]
+    assert 'const mode = issueGroupMode();' in expand_body
+    assert 'groupIssuesBy([issue], mode)[0]' in expand_body
+    assert 'state.issueCollapsedGroups.delete(issueGroupKey(mode, group.name))' in expand_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, review) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', review_status: review, category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b', 'unreviewed');
+      const confirmed = issue('c', 'confirmed');
+      const falsePositive = issue('d', 'false_positive');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'review_status';
+      state.issueCollapsedGroups = new Set(['review_status:未复核', 'review_status:已确认']);
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [target, confirmed, falsePositive]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'review_status';
+      // 复刻真实 renderIssues 的分组渲染分支：折叠组不渲染 issueCard
+      let cards = [];
+      renderIssues = () => {
+        cards = [];
+        groupIssuesBy(state.audit.issues, 'review_status').forEach((group) => {
+          const key = issueGroupKey('review_status', group.name);
+          if (!isIssueGroupCollapsed(key)) {
+            group.items.forEach((item) => cards.push(issueCard(item, '')));
+          }
+        });
+      };
+      request = async () => ({reviewed_at: '2026-12-10', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      const selectTarget = makeElement('input');
+      selectTarget.dataset.focusKey = `select:${target.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [selectTarget] : [];
+
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const cardByKey = (key) => cards.find((card) => findFocus(card, key));
+      const hasSelected = (card) => Boolean(card) && String(card.className).split(' ').includes('selected');
+
+      return (async () => {
+        renderIssues();
+        const groups = groupIssuesBy(state.audit.issues, 'review_status');
+        const before = {
+          groupNames: groups.map((group) => group.name),
+          targetGroupName: groupIssuesBy([target], 'review_status')[0].name,
+          unreviewedCollapsed: state.issueCollapsedGroups.has('review_status:未复核'),
+          confirmedCollapsed: state.issueCollapsedGroups.has('review_status:已确认'),
+          hasTargetCard: Boolean(cardByKey(`select:${target.id}`))
+        };
+        jumpToNextUnreviewed();
+        const targetCard = cardByKey(`select:${target.id}`);
+        const confirm = findFocus(targetCard, `quick-review:${target.id}:confirmed`);
+        const after = {
+          unreviewedCollapsed: state.issueCollapsedGroups.has('review_status:未复核'),
+          confirmedCollapsed: state.issueCollapsedGroups.has('review_status:已确认'),
+          cursor: state.selectedIssue,
+          targetHasSelected: hasSelected(targetCard),
+          hasConfirmButton: Boolean(confirm),
+          confirmDisabled: confirm?.disabled
+        };
+        await confirm.listeners.click[0]();
+        const afterReview = {
+          review: state.reviews.get(target.id),
+          cursor: state.selectedIssue,
+          targetGroupName: groupIssuesBy([target], 'review_status')[0].name,
+          hasTargetCard: Boolean(cardByKey(`select:${target.id}`)),
+          confirmedCollapsed: state.issueCollapsedGroups.has('review_status:已确认')
+        };
+        return {before, after, afterReview};
+      })();
+    ''')
+    assert result['before'] == {
+        'groupNames': ['未复核', '已确认', '误报'],
+        'targetGroupName': '未复核',
+        'unreviewedCollapsed': True,
+        'confirmedCollapsed': True,
+        'hasTargetCard': False,
+    }
+    assert result['after'] == {
+        'unreviewedCollapsed': False,
+        'confirmedCollapsed': True,
+        'cursor': 'b' * 32,
+        'targetHasSelected': True,
+        'hasConfirmButton': True,
+        'confirmDisabled': False,
+    }
+    # 快捷确认后目标按 review_status 重新归入「已确认」组；该组仍折叠，卡片随之隐藏
+    assert result['afterReview'] == {
+        'review': 'confirmed',
+        'cursor': 'b' * 32,
+        'targetGroupName': '已确认',
+        'hasTargetCard': False,
+        'confirmedCollapsed': True,
+    }
