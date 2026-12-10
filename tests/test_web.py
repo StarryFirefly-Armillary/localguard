@@ -16705,3 +16705,118 @@ def test_ui_jump_twice_moves_focus_and_highlight_with_cursor():
         'firstFocused': False,
         'secondFocused': True,
     }
+
+
+def test_ui_jump_group_mode_scrolls_target_into_center_and_keeps_scroll_top():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    focus_start = app_js.index('function focusIssueByKey(')
+    focus_end = app_js.index('\n  function ', focus_start + 1)
+    focus_body = app_js[focus_start:focus_end]
+    assert "target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' });" in focus_body
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'const scrollTop = list.scrollTop;' in render_body
+    assert render_body.index('const scrollTop = list.scrollTop;') < render_body.index('list.scrollTop = scrollTop;')
+
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'focusIssueByKey(focusKey)' in jump_body
+
+    result = run_ui('''
+      const elements = {};
+      const store = new Map();
+      const scrollCalls = [];
+      const makeElement = (tag = '') => ({
+        tag, id: '', textContent: '', value: '', hidden: false, disabled: false,
+        dataset: {}, attrs: {}, className: '', options: [], children: [], scrollTop: 0,
+        classList: {toggle() {}, remove() {}, add() {}},
+        append(...items) { this.children.push(...items); },
+        replaceChildren(...items) { this.children = items; },
+        addEventListener() {}, contains() { return false; },
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) {
+          scrollCalls.push({focusKey: this.dataset.focusKey || '', options});
+        },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.localStorage = {
+        getItem: (key) => store.has(key) ? store.get(key) : null,
+        setItem: (key, value) => store.set(key, String(value)),
+        removeItem: (key) => store.delete(key)
+      };
+      populateFindingFilters = () => {};
+      renderSeverityReviewProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      updateIssueGroupBulkButtons = () => {};
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      const id = 'b'.repeat(32);
+      const pending = {id, title: 'Finding b', severity: 'high',
+        review_status: 'unreviewed', category: 'other',
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'file';
+      state.issueCollapsedGroups = new Set(['file:src/b.py']);
+      state.audit = {audit_id: 'audit-1', status: 'completed', issues: [pending]};
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      list.scrollTop = 320;
+      const target = makeElement('input');
+      target.dataset.focusKey = `select:${id}`;
+      list.querySelectorAll = (selector) => {
+        if (selector !== '[data-focus-key]') return [];
+        return state.issueCollapsedGroups.has('file:src/b.py') ? [] : [target];
+      };
+      const realRenderIssues = renderIssues;
+      const renderScrollTop = [];
+      renderIssues = () => {
+        renderScrollTop.push(list.scrollTop);
+        realRenderIssues();
+        renderScrollTop.push(list.scrollTop);
+      };
+      const scrollTopBefore = list.scrollTop;
+      const handled = jumpToNextUnreviewed();
+      return {
+        handled,
+        scrollTopBefore,
+        scrollTopAfter: list.scrollTop,
+        renderScrollTop,
+        scrollCalls,
+        groupExpanded: !state.issueCollapsedGroups.has('file:src/b.py'),
+        focused: target.focused,
+        cursor: state.selectedIssue
+      };
+    ''')
+    assert result['handled'] is True
+    assert result['groupExpanded'] is True
+    assert result['focused'] is True
+    assert result['cursor'] == 'b' * 32
+    assert result['scrollTopBefore'] == 320
+    assert result['scrollTopAfter'] == 320
+    # 一次重渲染，进入/退出时 scrollTop 均为 320
+    assert result['renderScrollTop'] == [320, 320]
+    assert result['scrollCalls'] == [{
+        'focusKey': 'select:' + 'b' * 32,
+        'options': {'block': 'center', 'inline': 'nearest', 'behavior': 'auto'},
+    }]
