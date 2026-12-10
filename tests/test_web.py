@@ -16448,3 +16448,260 @@ def test_ui_jump_repeatedly_keeps_select_all_control_state():
     assert result['secondJump'] is True
     assert result['updateCalls'] == 2
     assert result['cursor'] == 'c' * 32
+
+
+def test_ui_jump_keeps_select_all_focusability_and_tristate():
+    static_dir = Path(__file__).resolve().parents[1] / 'localguard' / 'static'
+    app_js = (static_dir / 'app.js').read_text(encoding='utf-8')
+    html = (static_dir / 'index.html').read_text(encoding='utf-8')
+
+    assert '<input id="select-all-issues" type="checkbox" disabled>' in html
+    # 实际 DOM：全选框在 .findings-toolbar，位于 #issues-list 之前；
+    # 它是原生可聚焦元素，但从问题卡选择框向后 Tab 不会到达它。
+    assert html.index('id="select-all-issues"') < html.index('id="issues-list"')
+    assert "selectAll.dataset" not in app_js
+    assert "'#select-all-issues'" not in app_js
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const issuesList = [issue('b'), issue('c'), issue('d')];
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set([issuesList[0].id]);
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issuesList};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const selectAll = document.getElementById('select-all-issues');
+      selectAll.type = 'checkbox';
+      renderIssues = () => {
+        state.visibleIssueIds = issuesList.map((item) => item.id);
+        const selectedVisible = state.visibleIssueIds.filter((id) => state.selectedIssues.has(id)).length;
+        selectAll.checked = state.visibleIssueIds.length > 0 && selectedVisible === state.visibleIssueIds.length;
+        selectAll.indeterminate = selectedVisible > 0 && selectedVisible < state.visibleIssueIds.length;
+        updateControls();
+      };
+      const list = document.getElementById('issues-list');
+      const focusables = issuesList.map((item) => {
+        const select = makeElement('input');
+        select.dataset.focusKey = `select:${item.id}`;
+        return select;
+      });
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+
+      const snapshot = () => ({
+        disabled: selectAll.disabled,
+        checked: selectAll.checked,
+        indeterminate: selectAll.indeterminate,
+        focusKey: Object.hasOwn(selectAll.dataset, 'focusKey') ? selectAll.dataset.focusKey : null,
+        listeners: (selectAll.listeners.change || []).length
+      });
+
+      renderIssues();
+      const before = snapshot();
+      jumpToNextUnreviewed();
+      jumpToNextUnreviewed();
+      const after = snapshot();
+      selectAll.focus();
+      return {
+        before, after,
+        type: selectAll.type,
+        canFocus: globalThis.document.activeElement === selectAll,
+        cursor: state.selectedIssue
+      };
+    ''')
+    expected = {
+        'disabled': False,
+        'checked': False,
+        'indeterminate': True,
+        'focusKey': None,
+        'listeners': 0,
+    }
+    assert result['before'] == expected
+    assert result['after'] == expected
+    assert result['type'] == 'checkbox'
+    assert result['canFocus'] is True
+    assert result['cursor'] == 'c' * 32
+
+
+def test_ui_jump_twice_moves_focus_and_highlight_with_cursor():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert jump_body.index('state.selectedIssue = id;') < jump_body.index('renderIssues();')
+    assert 'const focusKey = `select:${id}`;' in jump_body
+    assert jump_body.index('renderIssues();') < jump_body.index('focusIssueByKey(focusKey)')
+
+    focus_start = app_js.index('function focusIssueByKey(')
+    focus_end = app_js.index('\n  function ', focus_start + 1)
+    focus_body = app_js[focus_start:focus_end]
+    assert '.find((item) => item.dataset.focusKey === focusKey);' in focus_body
+    assert 'target.focus({ preventScroll: true })' in focus_body
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'select.dataset.focusKey = `select:${id}`;' in card_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const first = issue('b');
+      const second = issue('c');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [first, second]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      let cards = [];
+      // 复刻真实 renderIssues 的平铺分支：重建卡片并暴露焦点控件
+      renderIssues = () => {
+        cards = [issueCard(first), issueCard(second)];
+        const focusables = [];
+        cards.forEach((card) => {
+          const select = card.children[0].children.find((child) => child.className === 'issue-select');
+          focusables.push(select);
+          for (const child of card.children[0].children) {
+            if (child.dataset?.focusKey) focusables.push(child);
+          }
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const selectOf = (index) => cards[index].children[0].children.find((child) => child.className === 'issue-select');
+      const selected = (index) => String(cards[index].className).split(' ').includes('selected');
+      const snapshot = () => ({
+        cursor: state.selectedIssue,
+        activeFocusKey: globalThis.document.activeElement?.dataset?.focusKey || '',
+        firstSelected: selected(0),
+        secondSelected: selected(1),
+        firstFocused: selectOf(0).focused,
+        secondFocused: selectOf(1).focused
+      });
+
+      renderIssues();
+      const initial = snapshot();
+      const firstJump = jumpToNextUnreviewed();
+      const afterFirst = snapshot();
+      const secondJump = jumpToNextUnreviewed();
+      const afterSecond = snapshot();
+      return {initial, afterFirst, afterSecond, firstJump, secondJump};
+    ''')
+    assert result['firstJump'] is True
+    assert result['secondJump'] is True
+    assert result['initial'] == {
+        'cursor': '',
+        'activeFocusKey': '',
+        'firstSelected': False,
+        'secondSelected': False,
+        'firstFocused': False,
+        'secondFocused': False,
+    }
+    assert result['afterFirst'] == {
+        'cursor': 'b' * 32,
+        'activeFocusKey': 'select:' + 'b' * 32,
+        'firstSelected': True,
+        'secondSelected': False,
+        'firstFocused': True,
+        'secondFocused': False,
+    }
+    assert result['afterSecond'] == {
+        'cursor': 'c' * 32,
+        'activeFocusKey': 'select:' + 'c' * 32,
+        'firstSelected': False,
+        'secondSelected': True,
+        'firstFocused': False,
+        'secondFocused': True,
+    }
