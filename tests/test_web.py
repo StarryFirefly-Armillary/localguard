@@ -15982,3 +15982,171 @@ def test_ui_jump_next_unreviewed_adapts_review_status_group():
         'hasTargetCard': False,
         'confirmedCollapsed': True,
     }
+
+
+def test_ui_jump_next_unreviewed_adapts_rule_group():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    group_start = app_js.index('function groupIssuesBy(')
+    group_end = app_js.index('\n  function ', group_start + 1)
+    group_body = app_js[group_start:group_end]
+    assert "mode === 'rule' ? issueGroupRule(issue)" in group_body
+    assert "mode === 'review_status' ? issueReviewStatusGroup(issue)" in group_body
+
+    rule_start = app_js.index('function issueGroupRule(')
+    rule_end = app_js.index('\n  function ', rule_start + 1)
+    assert 'issueIdentity(issue).rule_id' in app_js[rule_start:rule_end]
+
+    mode_start = app_js.index('function issueGroupModeFromValue(')
+    mode_end = app_js.index('\n  function ', mode_start + 1)
+    assert "value === 'file' || value === 'rule' || value === 'review_status' ? value : 'flat'" in app_js[mode_start:mode_end]
+
+    expand_start = app_js.index('function ensureIssueGroupExpanded(')
+    expand_end = app_js.index('\n  function ', expand_start + 1)
+    expand_body = app_js[expand_start:expand_end]
+    assert 'const mode = issueGroupMode();' in expand_body
+    assert 'groupIssuesBy([issue], mode)[0]' in expand_body
+    assert 'state.issueCollapsedGroups.delete(issueGroupKey(mode, group.name))' in expand_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag)
+      };
+      const issue = (id, ruleId) => ({id: id.repeat(32), title: `Finding ${id}`,
+        severity: 'high', rule_id: ruleId, review_status: 'unreviewed', category: 'other',
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b', 'lg.rule.alpha');
+      const other = issue('c', 'lg.rule.beta');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'rule';
+      state.issueCollapsedGroups = new Set(['rule:lg.rule.alpha', 'rule:lg.rule.beta']);
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [target, other]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueFilters = () => ({severity: 'all', review: 'all', triage: 'all',
+        rule_id: 'all', scanner: 'all', search: '', title_search: ''});
+      isActive = () => false;
+      issueGroupMode = () => 'rule';
+      // 复刻真实 renderIssues 的分组渲染分支：折叠组不渲染 issueCard
+      let cards = [];
+      renderIssues = () => {
+        cards = [];
+        groupIssuesBy(state.audit.issues, 'rule').forEach((group) => {
+          const key = issueGroupKey('rule', group.name);
+          if (!isIssueGroupCollapsed(key)) {
+            group.items.forEach((item) => cards.push(issueCard(item, '')));
+          }
+        });
+      };
+      request = async () => ({reviewed_at: '2026-12-10', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      const selectTarget = makeElement('input');
+      selectTarget.dataset.focusKey = `select:${target.id}`;
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? [selectTarget] : [];
+
+      const findFocus = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findFocus(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const cardByKey = (key) => cards.find((card) => findFocus(card, key));
+      const hasSelected = (card) => Boolean(card) && String(card.className).split(' ').includes('selected');
+
+      return (async () => {
+        renderIssues();
+        const before = {
+          groupNames: groupIssuesBy(state.audit.issues, 'rule').map((group) => group.name),
+          targetGroupName: groupIssuesBy([target], 'rule')[0].name,
+          alphaCollapsed: state.issueCollapsedGroups.has('rule:lg.rule.alpha'),
+          betaCollapsed: state.issueCollapsedGroups.has('rule:lg.rule.beta'),
+          hasTargetCard: Boolean(cardByKey(`select:${target.id}`))
+        };
+        jumpToNextUnreviewed();
+        const targetCard = cardByKey(`select:${target.id}`);
+        const confirm = findFocus(targetCard, `quick-review:${target.id}:confirmed`);
+        const after = {
+          alphaCollapsed: state.issueCollapsedGroups.has('rule:lg.rule.alpha'),
+          betaCollapsed: state.issueCollapsedGroups.has('rule:lg.rule.beta'),
+          cursor: state.selectedIssue,
+          targetHasSelected: hasSelected(targetCard),
+          otherHasCard: Boolean(cardByKey(`select:${other.id}`)),
+          hasConfirmButton: Boolean(confirm),
+          confirmDisabled: confirm?.disabled
+        };
+        await confirm.listeners.click[0]();
+        const afterReview = {
+          review: state.reviews.get(target.id),
+          targetHasSelected: hasSelected(cardByKey(`select:${target.id}`))
+        };
+        return {before, after, afterReview};
+      })();
+    ''')
+    assert result['before'] == {
+        'groupNames': ['lg.rule.alpha', 'lg.rule.beta'],
+        'targetGroupName': 'lg.rule.alpha',
+        'alphaCollapsed': True,
+        'betaCollapsed': True,
+        'hasTargetCard': False,
+    }
+    assert result['after'] == {
+        'alphaCollapsed': False,
+        'betaCollapsed': True,
+        'cursor': 'b' * 32,
+        'targetHasSelected': True,
+        'otherHasCard': False,
+        'hasConfirmButton': True,
+        'confirmDisabled': False,
+    }
+    # rule 分组不随复核状态变化，快捷确认后目标卡仍留在原组并保持高亮
+    assert result['afterReview'] == {
+        'review': 'confirmed',
+        'targetHasSelected': True,
+    }
