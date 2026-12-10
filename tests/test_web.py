@@ -17047,3 +17047,137 @@ def test_ui_jump_highlight_is_visually_separate_from_checkbox_checked():
         'cardSelected': True,
         'checkboxChecked': True,
     }
+
+
+def test_ui_jump_highlighted_card_quick_review_disables_confirm_only():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    disabled_start = app_js.index('function issueQuickReviewDisabled(')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    disabled_body = app_js[disabled_start:disabled_end]
+    assert 'reviewOf(issue) === decision' in disabled_body
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'button.disabled = issueQuickReviewDisabled(issue, decision);' in card_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      request = async () => ({reviewed_at: '2026-12-10', reviewer: 'tester'});
+      announce = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      renderStats = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = card.children[0].children.filter((child) => child.dataset?.focusKey);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const buttons = () => ({
+        confirm: findByKey(card, `quick-review:${target.id}:confirmed`),
+        falsePositive: findByKey(card, `quick-review:${target.id}:false_positive`)
+      });
+      const selected = () => String(card.className).split(' ').includes('selected');
+
+      return (async () => {
+        renderIssues();
+        jumpToNextUnreviewed();
+        const beforeButtons = buttons();
+        const before = {
+          cursor: state.selectedIssue,
+          cardSelected: selected(),
+          confirmDisabled: beforeButtons.confirm.disabled,
+          falsePositiveDisabled: beforeButtons.falsePositive.disabled
+        };
+        await beforeButtons.confirm.listeners.click[0]();
+        const afterButtons = buttons();
+        const after = {
+          review: state.reviews.get(target.id),
+          cursor: state.selectedIssue,
+          cardSelected: selected(),
+          confirmDisabled: afterButtons.confirm.disabled,
+          falsePositiveDisabled: afterButtons.falsePositive.disabled
+        };
+        return {before, after};
+      })();
+    ''')
+    assert result['before'] == {
+        'cursor': 'b' * 32,
+        'cardSelected': True,
+        'confirmDisabled': False,
+        'falsePositiveDisabled': False,
+    }
+    assert result['after'] == {
+        'review': 'confirmed',
+        'cursor': 'b' * 32,
+        'cardSelected': True,
+        'confirmDisabled': True,
+        'falsePositiveDisabled': False,
+    }
