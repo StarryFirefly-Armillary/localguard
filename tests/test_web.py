@@ -17318,3 +17318,127 @@ def test_ui_jump_keeps_batch_bar_state_from_visible_selection():
     assert result['beforeHidden'] == hidden
     assert result['afterHidden'] == hidden
     assert result['cursor'] == 'b' * 32
+
+
+def test_ui_jump_still_renders_and_focuses_target_during_batch_review():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    disabled_start = app_js.index('function jumpNextUnreviewedDisabled(')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    assert 'batchReviewing' not in app_js[disabled_start:disabled_end]
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    assert 'batchReviewing' not in app_js[render_start:render_end]
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'select.disabled = !state.ready || state.batchReviewing || !id;' in card_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = true;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      const jumpButton = document.getElementById('jump-next-unreviewed');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = card.children[0].children.filter((child) => child.dataset?.focusKey);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+        renderJumpNextUnreviewedButton();
+      };
+      const checkbox = () => card.children[0].children.find((child) => child.className === 'issue-select');
+
+      renderIssues();
+      const before = {
+        batchReviewing: state.batchReviewing,
+        jumpDisabled: jumpButton.disabled,
+        cardRendered: Boolean(card),
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        checkboxDisabled: checkbox().disabled,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      };
+      const handled = jumpToNextUnreviewed();
+      const after = {
+        batchReviewing: state.batchReviewing,
+        handled,
+        cursor: state.selectedIssue,
+        jumpDisabled: jumpButton.disabled,
+        cardRendered: Boolean(card),
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        checkboxDisabled: checkbox().disabled,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      };
+      return {before, after};
+    ''')
+    assert result['before'] == {
+        'batchReviewing': True,
+        'jumpDisabled': False,
+        'cardRendered': True,
+        'cardSelected': False,
+        'checkboxDisabled': True,
+        'focusKey': '',
+    }
+    assert result['after'] == {
+        'batchReviewing': True,
+        'handled': True,
+        'cursor': 'b' * 32,
+        'jumpDisabled': False,
+        'cardRendered': True,
+        'cardSelected': True,
+        'checkboxDisabled': True,
+        'focusKey': 'select:' + 'b' * 32,
+    }
