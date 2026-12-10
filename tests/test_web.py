@@ -17981,3 +17981,156 @@ def test_ui_jump_highlight_keeps_severity_badge_on_card():
         'badgeText': '高危',
         'focusKey': 'select:' + 'b' * 32,
     }
+
+
+def test_ui_jump_highlighted_card_keeps_interactions_available():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert "node('button', 'button text-button issue-copy-location', '复制定位')" in card_body
+    assert 'copyLocationButton.dataset.focusKey = `copy:${id}`;' in card_body
+    assert "[['confirmed', '确认'], ['false_positive', '误报']]" in card_body
+    assert 'button.disabled = issueQuickReviewDisabled(issue, decision);' in card_body
+    assert 'button.dataset.focusKey = `quick-review:${id}:${decision}`;' in card_body
+    detail_block = card_body[card_body.index("const details = node('details', 'issue-details');"):]
+    detail_block = detail_block[:detail_block.index('card.append(details);')]
+    assert 'details.open = state.expandedIssues.has(id);' in detail_block
+    assert '证据来源与修复建议' in detail_block
+    assert 'selectedIssue' not in detail_block
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const copy = findByFocusKey(card, `copy:${id}`);
+        const confirm = findByFocusKey(card, `quick-review:${id}:confirmed`);
+        const details = findByClass(card, 'issue-details');
+        const summary = details?.children?.[0];
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          copyExists: Boolean(copy),
+          copyDisabled: copy?.disabled,
+          confirmExists: Boolean(confirm),
+          confirmDisabled: confirm?.disabled,
+          detailExists: Boolean(details),
+          detailOpen: details?.open,
+          summaryText: summary?.textContent,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const before = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const after = snapshot();
+      return {before, after, jump, cursor: state.selectedIssue};
+    ''')
+    assert result['jump'] is True
+    assert result['cursor'] == 'b' * 32
+    assert result['before'] == {
+        'cardSelected': False,
+        'copyExists': True,
+        'copyDisabled': False,
+        'confirmExists': True,
+        'confirmDisabled': False,
+        'detailExists': True,
+        'detailOpen': False,
+        'summaryText': '证据来源与修复建议 · 0 条证据',
+        'focusKey': '',
+    }
+    assert result['after'] == {
+        'cardSelected': True,
+        'copyExists': True,
+        'copyDisabled': False,
+        'confirmExists': True,
+        'confirmDisabled': False,
+        'detailExists': True,
+        'detailOpen': False,
+        'summaryText': '证据来源与修复建议 · 0 条证据',
+        'focusKey': 'select:' + 'b' * 32,
+    }
