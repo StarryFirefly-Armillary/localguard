@@ -17181,3 +17181,140 @@ def test_ui_jump_highlighted_card_quick_review_disables_confirm_only():
         'confirmDisabled': True,
         'falsePositiveDisabled': False,
     }
+
+
+def test_ui_jump_keeps_batch_bar_state_from_visible_selection():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    selected_start = app_js.index('function selectedVisibleIssueIds(')
+    selected_end = app_js.index('\n  function ', selected_start + 1)
+    selected_body = app_js[selected_start:selected_end]
+    assert 'new Set(state.visibleIssueIds || [])' in selected_body
+    assert '[...state.selectedIssues].filter((id) => visible.has(id))' in selected_body
+
+    bar_start = app_js.index('function renderBatchSelectionBar(')
+    bar_end = app_js.index('\n  function ', bar_start + 1)
+    bar_body = app_js[bar_start:bar_end]
+    assert 'const count = selectedVisibleIssueIds().length;' in bar_body
+    assert 'bar.hidden = count === 0;' in bar_body
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    assert 'renderBatchSelectionBar();' in app_js[render_start:render_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'selectedIssues' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const target = issue('b');
+      const selectedOther = issue('c');
+      const hiddenOther = issue('d');
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set([selectedOther.id]);
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed',
+        issues: [target, selectedOther, hiddenOther]};
+      issues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const list = document.getElementById('issues-list');
+      const bar = document.getElementById('batch-selection-bar');
+      let visibleIds = [target.id, selectedOther.id];
+      visibleIssues = () => state.audit.issues.filter((item) => visibleIds.includes(item.id));
+      // 复刻 renderIssues 中可见列表赋值 + 真实批量提示条渲染
+      renderIssues = () => {
+        state.visibleIssueIds = visibleIds;
+        renderBatchSelectionBar();
+        updateControls();
+        const focusables = [target, selectedOther].map((item) => {
+          const select = makeElement('input');
+          select.dataset.focusKey = `select:${item.id}`;
+          return select;
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const snapshot = () => ({
+        hidden: bar.hidden,
+        count: document.getElementById('batch-selection-count').textContent,
+        confirmDisabled: document.getElementById('batch-confirm-selected').disabled,
+        visibleSelection: selectedVisibleIssueIds().map((id) => id.slice(0, 1))
+      });
+
+      renderIssues();
+      const beforeVisible = snapshot();
+      const firstJump = jumpToNextUnreviewed();
+      const afterVisible = snapshot();
+
+      state.selectedIssues = new Set([hiddenOther.id]);
+      visibleIds = [target.id];
+      renderIssues();
+      const beforeHidden = snapshot();
+      const secondJump = jumpToNextUnreviewed();
+      const afterHidden = snapshot();
+      return {beforeVisible, afterVisible, beforeHidden, afterHidden, firstJump, secondJump,
+        cursor: state.selectedIssue};
+    ''')
+    shown = {
+        'hidden': False,
+        'count': '已选 1 项',
+        'confirmDisabled': False,
+        'visibleSelection': ['c'],
+    }
+    hidden = {
+        'hidden': True,
+        'count': '已选 0 项',
+        'confirmDisabled': True,
+        'visibleSelection': [],
+    }
+    assert result['firstJump'] is True
+    assert result['secondJump'] is True
+    assert result['beforeVisible'] == shown
+    assert result['afterVisible'] == shown
+    assert result['beforeHidden'] == hidden
+    assert result['afterHidden'] == hidden
+    assert result['cursor'] == 'b' * 32
