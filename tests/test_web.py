@@ -11999,7 +11999,8 @@ def test_ui_jump_next_unreviewed_persists_expanded_group_across_audit_switch():
           }
           return elements[id];
         },
-        createElement: (tag) => makeElement(tag)
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
       };
       globalThis.localStorage = {
         getItem: (key) => store.has(key) ? store.get(key) : null,
@@ -12091,7 +12092,8 @@ def test_ui_jump_next_unreviewed_collapse_all_and_expand_all_are_independent():
           }
           return elements[id];
         },
-        createElement: (tag) => makeElement(tag)
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
       };
       globalThis.localStorage = {
         getItem: (key) => store.has(key) ? store.get(key) : null,
@@ -12184,7 +12186,8 @@ def test_ui_jump_next_unreviewed_preserves_scroll_and_focuses_expanded_target():
           }
           return elements[id];
         },
-        createElement: (tag) => makeElement(tag)
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
       };
       globalThis.localStorage = {
         getItem: (key) => store.has(key) ? store.get(key) : null,
@@ -13663,7 +13666,8 @@ def test_ui_jump_skip_count_resets_on_severity_filter_change():
           }
           return elements[id];
         },
-        createElement: (tag) => makeElement(tag)
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
       };
       const issue = (id, title, severity) => ({id: id.repeat(32), title, severity,
         review_status: 'unreviewed', category: 'other',
@@ -16308,3 +16312,139 @@ def test_ui_jump_next_unreviewed_flat_mode_keeps_collapse_state_untouched():
         'review': 'confirmed',
         'targetHasSelected': True,
     }
+
+
+def test_ui_jump_repeatedly_keeps_select_all_control_state():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    controls_start = app_js.index('function updateControls(')
+    controls_end = app_js.index('\n  function ', controls_start + 1)
+    controls_body = app_js[controls_start:controls_end]
+    assert "$('select-all-issues').disabled = !state.ready || isActive() || state.batchReviewing || !state.visibleIssueIds?.length;" in controls_body
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'renderJumpNextUnreviewedButton();\n    updateControls();' in render_body
+
+    select_all_block = render_body[render_body.index("const selectAll = $('select-all-issues');"):]
+    select_all_block = select_all_block[:select_all_block.index('\n    }')]
+    assert 'selectAll.checked' in select_all_block
+    assert 'selectAll.indeterminate' in select_all_block
+
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'state.selectedIssue = id;' in jump_body
+    assert 'renderIssues();' in jump_body
+    assert 'selectedIssues' not in jump_body
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const issue = (id) => ({id: id.repeat(32), title: `Finding ${id}`, severity: 'high',
+        review_status: 'unreviewed', category: 'other', rule_id: `lg.rule.${id}`,
+        locations: [{path: `src/${id}.py`, line: '11'}]});
+      const issuesList = [issue('b'), issue('c'), issue('d')];
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set([issuesList[0].id]);
+      state.reviewPending = new Set();
+      state.reviewErrors = new Set();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issuesList};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      const selectAll = document.getElementById('select-all-issues');
+      // 复刻真实 renderIssues 的平铺分支：可见列表/全选三态，再走真实 updateControls 链
+      let updateCalls = 0;
+      const realUpdateControls = updateControls;
+      updateControls = () => { updateCalls += 1; realUpdateControls(); };
+      renderIssues = () => {
+        state.visibleIssueIds = issuesList.map((item) => item.id);
+        const selectedVisible = state.visibleIssueIds.filter((id) => state.selectedIssues.has(id)).length;
+        selectAll.checked = state.visibleIssueIds.length > 0 && selectedVisible === state.visibleIssueIds.length;
+        selectAll.indeterminate = selectedVisible > 0 && selectedVisible < state.visibleIssueIds.length;
+        updateControls();
+      };
+      const list = document.getElementById('issues-list');
+      const focusables = issuesList.map((item) => {
+        const select = makeElement('input');
+        select.dataset.focusKey = `select:${item.id}`;
+        return select;
+      });
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+
+      const snapshot = () => ({
+        disabled: selectAll.disabled,
+        checked: selectAll.checked,
+        indeterminate: selectAll.indeterminate,
+        selectedCount: state.selectedIssues.size,
+        batchConfirmDisabled: document.getElementById('batch-confirm').disabled
+      });
+
+      renderIssues();
+      const initialCalls = updateCalls;
+      const before = snapshot();
+      const firstJump = jumpToNextUnreviewed();
+      const afterFirst = snapshot();
+      const secondJump = jumpToNextUnreviewed();
+      const afterSecond = snapshot();
+      return {
+        before, afterFirst, afterSecond, firstJump, secondJump,
+        updateCalls: updateCalls - initialCalls,
+        cursor: state.selectedIssue
+      };
+    ''')
+    expected = {
+        'disabled': False,
+        'checked': False,
+        'indeterminate': True,
+        'selectedCount': 1,
+        'batchConfirmDisabled': False,
+    }
+    assert result['before'] == expected
+    assert result['afterFirst'] == expected
+    assert result['afterSecond'] == expected
+    assert result['firstJump'] is True
+    assert result['secondJump'] is True
+    assert result['updateCalls'] == 2
+    assert result['cursor'] == 'c' * 32

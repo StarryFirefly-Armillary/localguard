@@ -3016,6 +3016,7 @@
       [...list.querySelectorAll('[data-focus-key]')].find((item) => item.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
     }
     renderJumpNextUnreviewedButton();
+    updateControls();
   }
 
   function locationButton(location, issueId, label) {
