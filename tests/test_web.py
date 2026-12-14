@@ -20403,3 +20403,129 @@ def test_ui_jump_highlight_keeps_category_badge():
     assert result['emptyText'] == ''
     assert result['missingText'] == '未分类'
     assert result['otherText'] == '其他风险'
+
+
+def test_ui_jump_keeps_issue_identity_rule_id():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    # 事实纠偏：问题卡 DOM 不含 rule-id 徽章；规则 ID 由 issueIdentity 驱动，供过滤/搜索/导出使用
+    assert 'rule-id' not in card_body
+    assert 'issueIdentity' not in card_body
+    identity_start = app_js.index('function issueIdentity(')
+    identity_end = app_js.index('\n  function ', identity_start + 1)
+    identity_body = app_js[identity_start:identity_end]
+    assert "text(entry.rule_id || evidence.rule_id || evidenceRule, 'N/A')" in identity_body
+    assert "return { rule_id: ruleId, scanner, engine };" in identity_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'issueIdentity' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const hasRuleIdDom = (node) => String(node?.className || '').includes('rule-id')
+        || (node?.children || []).some((child) => hasRuleIdDom(child));
+      const snapshot = () => ({
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        ruleId: issueIdentity(target).rule_id,
+        cardHasRuleIdDom: hasRuleIdDom(card),
+        cursor: state.selectedIssue,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      });
+
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      const fallbackRuleId = issueIdentity({...target, rule_id: undefined, evidence: []}).rule_id;
+      const evidenceFallbackRuleId = issueIdentity({...target, rule_id: undefined,
+        evidence: [{rule_id: 'lg.rule.from-evidence'}]}).rule_id;
+      return {beforeJump, afterJump, jump, fallbackRuleId, evidenceFallbackRuleId};
+    ''')
+    assert result['jump'] is True
+    assert result['beforeJump'] == {
+        'cardSelected': False,
+        'ruleId': 'lg.rule.b',
+        'cardHasRuleIdDom': False,
+        'cursor': '',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'ruleId': 'lg.rule.b',
+        'cardHasRuleIdDom': False,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    # text() 对空字符串原样返回，故无 rule_id 且无证据时回退为空串；证据 rule_id 可作次级来源
+    assert result['fallbackRuleId'] == ''
+    assert result['evidenceFallbackRuleId'] == 'lg.rule.from-evidence'
