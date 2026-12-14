@@ -19228,3 +19228,143 @@ def test_ui_jump_preserves_review_meta():
         'metaReviewedAt': '2026-12-14 10:00',
         'focusKey': 'select:' + 'b' * 32,
     }
+
+
+def test_ui_jump_preserves_review_history_timeline():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert "const historyList = node('ul', 'review-history-list');" in card_body
+    assert 'const history = state.reviewHistory.get(id);' in card_body
+    assert "else history.forEach((entry) => historyList.append(node('li', 'mono', reviewHistoryLine(entry))));" in card_body
+    line_start = app_js.index('function reviewHistoryLine(')
+    line_end = app_js.index('\n  function ', line_start + 1)
+    assert "value('time')" in app_js[line_start:line_end]
+    assert "value('reviewer')" in app_js[line_start:line_end]
+    assert "value('decision')" in app_js[line_start:line_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'reviewHistory' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const historyList = findByClass(card, 'review-history-list');
+        const entries = (historyList?.children || []).filter((child) => child.className === 'mono');
+        const history = state.reviewHistory.get(id);
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          timelineCount: entries.length,
+          timelineText: entries[0]?.textContent ?? null,
+          historyHasTarget: state.reviewHistory.has(id),
+          historyLen: history?.length ?? null,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      state.reviewHistory.set(id, [{time: '2026-12-14 10:00', reviewer: '审查员A', decision: 'confirmed',
+        rule_id: 'lg.rule.b', path: 'src/b.py', line: '11'}]);
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      return {beforeJump, afterJump, jump, cursor: state.selectedIssue};
+    ''')
+    assert result['jump'] is True
+    assert result['cursor'] == 'b' * 32
+    expected_line = '2026-12-14 10:00 · 审查员A · confirmed · lg.rule.b · src/b.py:11'
+    assert result['beforeJump'] == {
+        'cardSelected': False,
+        'timelineCount': 1,
+        'timelineText': expected_line,
+        'historyHasTarget': True,
+        'historyLen': 1,
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'timelineCount': 1,
+        'timelineText': expected_line,
+        'historyHasTarget': True,
+        'historyLen': 1,
+        'focusKey': 'select:' + 'b' * 32,
+    }
