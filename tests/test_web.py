@@ -19633,3 +19633,167 @@ def test_ui_jump_highlight_keeps_evidence_location_button():
         'cardSelected': True,
         'focusKey': 'select:' + 'b' * 32,
     }
+
+
+def test_ui_jump_preserves_decision_badge():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'const decision = reviewOf(issue);' in card_body
+    assert "`复核：${DECISIONS[decision]}`" in card_body
+    assert "node('div', 'review-status')" in card_body
+    assert "const DECISIONS = { confirmed: '已确认', false_positive: '误报', unreviewed: '待复核' };" in app_js
+    review_start = app_js.index('function reviewOf(')
+    review_end = app_js.index('\n  function ', review_start + 1)
+    assert 'state.reviews' in app_js[review_start:review_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'state.reviews.set' not in jump_body
+    assert 'reviewStatusLabel(reviewOf(issue))' in jump_body  # 仅用于播报文案
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const otherId = 'c'.repeat(32);
+      const confirmed = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const pending = {id: otherId, title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [],
+        locations: [{path: 'src/c.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [confirmed, pending]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let cards = {};
+      renderIssues = () => {
+        cards = {confirmed: issueCard(confirmed), pending: issueCard(pending)};
+        const focusables = [];
+        Object.values(cards).forEach((card) => {
+          const collect = (node) => {
+            if (node.dataset?.focusKey) focusables.push(node);
+            for (const child of node.children || []) collect(child);
+          };
+          collect(card);
+        });
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const decisionLineOf = (card) => {
+        const status = findByClass(card, 'review-status');
+        const span = (status?.children || []).find((child) => String(child.textContent || '').startsWith('复核：'));
+        return span?.textContent || null;
+      };
+      const selectedOf = (card) => String(card.className).split(' ').includes('selected');
+      const snapshot = () => ({
+        confirmedLine: decisionLineOf(cards.confirmed),
+        pendingLine: decisionLineOf(cards.pending),
+        confirmedSelected: selectedOf(cards.confirmed),
+        pendingSelected: selectedOf(cards.pending),
+        reviewsHasConfirmed: state.reviews.has(id),
+        confirmedReviewValue: state.reviews.get(id) ?? null,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      });
+
+      renderIssues();
+      state.reviews.set(id, 'confirmed');
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const jumpCursor = state.selectedIssue;
+      const afterJump = snapshot();
+      // 额外验证：游标直接指向已确认卡时，高亮与「复核：已确认」徽章共存
+      state.selectedIssue = id;
+      renderIssues();
+      const confirmedHighlighted = snapshot();
+      return {beforeJump, afterJump, confirmedHighlighted, jump, jumpCursor};
+    ''')
+    assert result['jump'] is True
+    # confirmed 卡不是待复核候选，跳转落到另一条 unreviewed 卡（c）
+    assert result['jumpCursor'] == 'c' * 32
+    assert result['beforeJump'] == {
+        'confirmedLine': '复核：已确认',
+        'pendingLine': '复核：待复核',
+        'confirmedSelected': False,
+        'pendingSelected': False,
+        'reviewsHasConfirmed': True,
+        'confirmedReviewValue': 'confirmed',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'confirmedLine': '复核：已确认',
+        'pendingLine': '复核：待复核',
+        'confirmedSelected': False,
+        'pendingSelected': True,
+        'reviewsHasConfirmed': True,
+        'confirmedReviewValue': 'confirmed',
+        'focusKey': 'select:' + 'c' * 32,
+    }
+    assert result['confirmedHighlighted'] == {
+        'confirmedLine': '复核：已确认',
+        'pendingLine': '复核：待复核',
+        'confirmedSelected': True,
+        'pendingSelected': False,
+        'reviewsHasConfirmed': True,
+        'confirmedReviewValue': 'confirmed',
+        'focusKey': 'select:' + 'c' * 32,
+    }
