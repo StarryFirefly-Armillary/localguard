@@ -20150,3 +20150,133 @@ def test_ui_jump_highlight_and_focus_ring_coexist():
         'activeClassName': 'issue-select',
         'cursor': 'b' * 32,
     }
+
+
+def test_ui_jump_highlight_keeps_confidence_badge():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert "if (typeof issue.confidence === 'number' && Number.isFinite(issue.confidence)) top.append(node('span', 'issue-confidence', `置信度 ${Math.round(Math.max(0, Math.min(1, issue.confidence)) * 100)}%`));" in card_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'confidence' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', confidence: 0.8, evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const badge = findByClass(card, 'issue-confidence');
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          badgeCount: (function count(n) {
+            return (n?.className === 'issue-confidence' ? 1 : 0)
+              + (n?.children || []).reduce((sum, child) => sum + count(child), 0);
+          })(card),
+          badgeText: badge?.textContent ?? null,
+          cursor: state.selectedIssue,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      // 对照：无 confidence 时徽章不渲染
+      const noConfidence = issueCard({...target, confidence: undefined});
+      const noBadge = findByClass(noConfidence, 'issue-confidence');
+      return {beforeJump, afterJump, jump, noConfidenceBadge: Boolean(noBadge)};
+    ''')
+    assert result['jump'] is True
+    assert result['beforeJump'] == {
+        'cardSelected': False,
+        'badgeCount': 1,
+        'badgeText': '置信度 80%',
+        'cursor': '',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'badgeCount': 1,
+        'badgeText': '置信度 80%',
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['noConfidenceBadge'] is False
