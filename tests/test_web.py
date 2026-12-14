@@ -18947,3 +18947,144 @@ def test_ui_jump_preserves_review_pending_state():
         'pendingSize': 1,
         'focusKey': 'select:' + 'b' * 32,
     }
+
+
+def test_ui_jump_preserves_saved_review_note():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'const savedNote = reviewNoteOf(issue);' in card_body
+    assert 'noteInput.value = state.noteDrafts.has(id) ? state.noteDrafts.get(id) : savedNote;' in card_body
+    note_start = app_js.index('function reviewNoteOf(')
+    note_end = app_js.index('\n  function ', note_start + 1)
+    note_body = app_js[note_start:note_end]
+    assert 'if (state.reviewNotes.has(id)) return state.reviewNotes.get(id);' in note_body
+    assert 'return text(issue?.review_note, \'\');' in note_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'reviewNotes' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const noteInput = findByClass(card, 'review-note-input');
+        const noteDisplay = findByClass(card, 'review-note-display');
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          noteValue: noteInput?.value,
+          noteDisplay: noteDisplay?.textContent,
+          notesHasTarget: state.reviewNotes.has(id),
+          notesMapValue: state.reviewNotes.get(id) ?? null,
+          draftsHasTarget: state.noteDrafts.has(id),
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const savedText = '已保存的复核备注';
+      state.reviewNotes.set(id, savedText);
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      return {beforeJump, afterJump, jump, cursor: state.selectedIssue};
+    ''')
+    assert result['jump'] is True
+    assert result['cursor'] == 'b' * 32
+    saved = '已保存的复核备注'
+    assert result['beforeJump'] == {
+        'cardSelected': False,
+        'noteValue': saved,
+        'noteDisplay': saved,
+        'notesHasTarget': True,
+        'notesMapValue': saved,
+        'draftsHasTarget': False,
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'noteValue': saved,
+        'noteDisplay': saved,
+        'notesHasTarget': True,
+        'notesMapValue': saved,
+        'draftsHasTarget': False,
+        'focusKey': 'select:' + 'b' * 32,
+    }
