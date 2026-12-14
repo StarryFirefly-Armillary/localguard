@@ -20280,3 +20280,126 @@ def test_ui_jump_highlight_keeps_confidence_badge():
         'focusKey': 'select:' + 'b' * 32,
     }
     assert result['noConfidenceBadge'] is False
+
+
+def test_ui_jump_highlight_keeps_category_badge():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert "node('span', 'issue-category', CATEGORIES[issue.category] || text(issue.category, '未分类'))" in card_body
+    assert "const CATEGORIES = { credential_leak: '凭据泄漏', injection: '注入风险', backdoor: '可疑后门', dependency_cve: '依赖漏洞', misconfig: '配置风险', other: '其他风险' };" in app_js
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'category' not in app_js[jump_start:jump_end]
+    assert 'CATEGORIES' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'injection', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const categoryText = (node) => {
+        const span = (node?.children?.[0]?.children || []).find((child) => child.className === 'issue-category');
+        return span?.textContent ?? null;
+      };
+      const snapshot = () => ({
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        categoryText: categoryText(card),
+        cursor: state.selectedIssue,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      });
+
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      // 对照：未知 category 回退原始文本；空字符串原样显示；缺失才回退「未分类」；other 映射「其他风险」
+      const unknownText = categoryText(issueCard({...target, category: 'novel-category'}));
+      const emptyText = categoryText(issueCard({...target, category: ''}));
+      const missingText = categoryText(issueCard({...target, category: undefined}));
+      const otherText = categoryText(issueCard({...target, category: 'other'}));
+      return {beforeJump, afterJump, jump, unknownText, emptyText, missingText, otherText};
+    ''')
+    assert result['jump'] is True
+    assert result['beforeJump'] == {
+        'cardSelected': False,
+        'categoryText': '注入风险',
+        'cursor': '',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'categoryText': '注入风险',
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['unknownText'] == 'novel-category'
+    assert result['emptyText'] == ''
+    assert result['missingText'] == '未分类'
+    assert result['otherText'] == '其他风险'
