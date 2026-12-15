@@ -22356,3 +22356,155 @@ def test_ui_jump_pagination_state_isolation():
     assert result['afterNext']['codeText'] == 'page2 line'
     assert result['afterNext']['cardSelected'] is True
     assert result['afterNext']['cursor'] == 'b' * 32
+
+
+def test_ui_jump_tree_render_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    # 事实纠偏：无 #tree-panel；树渲染到 #file-tree，数据来自 state.treeEntries
+    assert 'tree-panel' not in app_js
+    assert "$('file-tree').replaceChildren" in app_js
+    tree_start = app_js.index('function renderTree(')
+    tree_end = app_js.index('\n  function ', tree_start + 1)
+    tree_body = app_js[tree_start:tree_end]
+    assert 'state.treeEntries.forEach' in tree_body
+    assert "state.preview?.path === path ? ' active' : ''" in tree_body
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    assert 'renderTree();' in app_js[file_start:file_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'renderTree' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const jumpForm = document.getElementById('jump-form');
+      jumpForm.querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeRoot = 'C:/repo';
+      state.treeEntries = [{path: 'src/b.py', name: 'b.py', type: 'file', depth: 1}];
+      state.collapsedFolders = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = () => {};
+      renderPagination = () => {};
+      tool = async () => ({lines: ['x = 1'], total_lines: 1, truncated: false});
+      // 用真实 renderTree：跟踪调用次数与生成的树条目
+      const realRenderTree = renderTree;
+      let treeRenders = 0;
+      renderTree = () => { treeRenders += 1; realRenderTree(); };
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const treeEntries = () => {
+        const tree = document.getElementById('file-tree');
+        return (tree.children[0]?.children || []).map((li) => ({
+          className: li.children[0]?.className,
+          text: li.children[0]?.children?.[1]?.textContent
+        }));
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      renderIssues();
+      const beforeJump = {treeRenders, entries: treeEntries()};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        treeRenders: treeRenders
+      };
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      for (const listener of (btn.listeners.click || [])) listener();
+      return settle().then(() => ({
+        jump, beforeJump, afterJump,
+        afterClick: {treeRenders: treeRenders, entries: treeEntries()},
+        cardSelectedAfterClick: String(card.className).split(' ').includes('selected')
+      }));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['beforeJump'] == {'treeRenders': 0, 'entries': []}
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'treeRenders': 0,  # 跳转不渲染树
+    }
+    assert result['afterClick']['treeRenders'] == 1  # 点击后 openFile 调 renderTree
+    assert result['afterClick']['entries'] == [
+        {'className': 'tree-entry file active', 'text': 'b.py'},
+    ]
+    assert result['cardSelectedAfterClick'] is True
