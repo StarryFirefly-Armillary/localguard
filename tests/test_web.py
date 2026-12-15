@@ -20668,3 +20668,142 @@ def test_ui_jump_highlight_keeps_locations():
         'focusKey': 'select:' + 'b' * 32,
     }
     assert result['emptyFallback'] is True
+
+
+def test_ui_jump_highlight_keeps_location_button():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'const locations = locationsOf(issue);' in card_body
+    # 事实纠偏：定位区按钮 label 为空（焦点键末尾冒号后为空），无「查看定位」文案；
+    # 「查看对应证据 · ...」是证据区另一类按钮。禁用由 resolvePath/line 驱动，非 changedFiles。
+    assert 'locations.forEach((location) => locationList.append(locationButton(location, id)));' in card_body
+    assert '查看定位' not in app_js
+    loc_start = app_js.index('function locationButton(')
+    loc_end = app_js.index('\n  function ', loc_start + 1)
+    loc_body = app_js[loc_start:loc_end]
+    assert "button.disabled = !path || !Number.isInteger(line) || line < 1;" in loc_body
+    assert 'button.dataset.focusKey = `location:${issueId}:${text(location.path)}:${line}:${label || \'\'}`;' in loc_body
+    assert 'changedFiles' not in loc_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'locationButton' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      state.changedFiles = new Set();
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const locKey = `location:${id}:src/b.py:11:`;
+        const btn = findByFocusKey(card, locKey);
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          locBtnExists: Boolean(btn),
+          locBtnDisabled: btn?.disabled,
+          locBtnText: btn?.children?.[0]?.textContent ?? null,
+          cursor: state.selectedIssue,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      return {beforeJump, afterJump, jump};
+    ''')
+    assert result['jump'] is True
+    expected = {
+        'locBtnExists': True,
+        'locBtnDisabled': False,
+        'locBtnText': 'src/b.py:11',
+    }
+    assert result['beforeJump'] == {
+        **expected,
+        'cardSelected': False,
+        'cursor': '',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        **expected,
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
