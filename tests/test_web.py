@@ -22196,3 +22196,163 @@ def test_ui_jump_source_panel_loading_state_isolation():
         'ariaBusy': 'false',
         'cursor': 'b' * 32,
     }
+
+
+def test_ui_jump_pagination_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    page_start = app_js.index('function renderPagination(')
+    page_end = app_js.index('\n  function ', page_start + 1)
+    page_body = app_js[page_start:page_end]
+    assert "$('preview-pagination').hidden = !preview || !preview.total_lines;" in page_body
+    assert "$('next-page').disabled = state.previewBusy || end >= preview.total_lines;" in page_body
+    # 翻页绑定在启动区（run_ui 截断之后），静态断言存在即可
+    assert "$('next-page').addEventListener('click', () => {" in app_js
+    assert 'openFile(preview.path, preview.targetLine, preview.location, end + 1);' in app_js
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    assert 'renderPagination();' in app_js[file_start:file_end]
+    assert 'state.preview = { ...data, path: resolved, targetLine, location, requestedStart: start };' in app_js[file_start:file_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'preview-pagination' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('preview-pagination').hidden = true;  // 初始隐藏
+      const jumpForm = document.getElementById('jump-form');
+      jumpForm.querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = (data) => {
+        document.getElementById('code-preview').textContent = data.lines.join('\n');
+      };
+      // request 按 pageStart 返回不同页数据（start_line/end_line/truncated/total_lines）
+      const requestArgs = [];
+      tool = async (name, args) => {
+        const start = args.start_line;
+        requestArgs.push({name, start});
+        if (start <= 1) return {lines: ['page1 line'], total_lines: 400, truncated: true,
+          start_line: 1, end_line: 200};
+        return {lines: ['page2 line'], total_lines: 400, truncated: true,
+          start_line: 201, end_line: 400};
+      };
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const snap = () => ({
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        paginationHidden: document.getElementById('preview-pagination').hidden,
+        nextDisabled: document.getElementById('next-page').disabled,
+        pageRange: document.getElementById('page-range').textContent,
+        codeText: document.getElementById('code-preview').textContent
+      });
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      for (const listener of (btn.listeners.click || [])) listener();
+      return settle().then(() => {
+        const afterOpen = snap();
+        // 启动区绑定不在 run_ui 截断范围内，按真实源码复刻 next-page click 逻辑
+        const nextPage = document.getElementById('next-page');
+        nextPage.addEventListener('click', () => {
+          const preview = state.preview;
+          if (!preview || state.previewBusy) return;
+          const end = Number(preview.end_line) || Math.min(preview.total_lines, preview.requestedStart + 200 - 1);
+          openFile(preview.path, preview.targetLine, preview.location, end + 1);
+        });
+        for (const listener of (nextPage.listeners.click || [])) listener();
+        return settle().then(() => ({jump, afterJump, afterOpen, afterNext: snap()}));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump']['cardSelected'] is True
+    assert result['afterJump']['cursor'] == 'b' * 32
+    assert result['afterJump']['paginationHidden'] is True  # 跳转不产生分页
+    assert result['afterOpen']['paginationHidden'] is False  # 点击后分页显示
+    assert result['afterOpen']['nextDisabled'] is False
+    assert result['afterOpen']['pageRange'] == '1–200 / 400'
+    assert result['afterOpen']['codeText'] == 'page1 line'
+    assert result['afterNext']['pageRange'] == '201–400 / 400'  # 翻到第二页
+    assert result['afterNext']['codeText'] == 'page2 line'
+    assert result['afterNext']['cardSelected'] is True
+    assert result['afterNext']['cursor'] == 'b' * 32
