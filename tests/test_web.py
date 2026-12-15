@@ -22052,3 +22052,147 @@ def test_ui_jump_source_panel_failure_state_isolation():
     assert result['fileMetaAfterClick'] == '读取失败'
     assert result['sourceHashAfterClick'] == '未获取到文件内容'
     assert result['cardSelectedAfterClick'] is True
+
+
+def test_ui_jump_source_panel_loading_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert "$('code-preview').setAttribute('aria-busy', 'true');" in file_body
+    assert "$('file-meta').textContent = '读取中';" in file_body
+    assert "$('code-preview').setAttribute('aria-busy', 'false');" in file_body
+    assert 'state.previewBusy = false;' in file_body
+    assert "if (epoch === state.previewEpoch)" in file_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert '读取中' not in app_js[jump_start:jump_end]
+    assert 'aria-busy' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('file-meta').textContent = '只读';
+      document.getElementById('code-preview').setAttribute('aria-busy', 'false');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      // 延迟 promise：先观察加载态，再 resolve 观察完成态
+      let resolveRequest;
+      request = () => new Promise((resolve) => { resolveRequest = resolve; });
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => ({
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        fileMeta: document.getElementById('file-meta').textContent,
+        ariaBusy: document.getElementById('code-preview').getAttribute('aria-busy'),
+        cursor: state.selectedIssue
+      });
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      for (const listener of (btn.listeners.click || [])) listener();
+      // click 同步触发 openFile 至第一个 await：加载态已写入
+      const loading = snapshot();
+      resolveRequest({data: {lines: ['x = 1'], total_lines: 42, truncated: false}});
+      // 等待 openFile 完成 finally 清理（多个微任务）
+      return Promise.resolve().then(() => Promise.resolve()).then(() => Promise.resolve()).then(() => {
+        return {jump, afterJump, loading, done: snapshot()};
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'fileMeta': '只读',
+        'ariaBusy': 'false',
+        'cursor': 'b' * 32,
+    }
+    assert result['loading']['fileMeta'] == '读取中'
+    assert result['loading']['ariaBusy'] == 'true'
+    assert result['loading']['cardSelected'] is True
+    assert result['done'] == {
+        'cardSelected': True,
+        'fileMeta': '42 行 · 只读',
+        'ariaBusy': 'false',
+        'cursor': 'b' * 32,
+    }
