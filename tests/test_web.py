@@ -20529,3 +20529,142 @@ def test_ui_jump_keeps_issue_identity_rule_id():
     # text() 对空字符串原样返回，故无 rule_id 且无证据时回退为空串；证据 rule_id 可作次级来源
     assert result['fallbackRuleId'] == ''
     assert result['evidenceFallbackRuleId'] == 'lg.rule.from-evidence'
+
+
+def test_ui_jump_highlight_keeps_locations():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "state.selectedIssue === id ? ' selected' : ''" in card_body
+    assert 'const locations = locationsOf(issue);' in card_body
+    assert "const locationList = node('div', 'issue-locations');" in card_body
+    assert 'locations.forEach((location) => locationList.append(locationButton(location, id)));' in card_body
+    assert "if (!locations.length) locationList.append(node('p', 'muted', '服务未返回已验证的文件定位。'));" in card_body
+    locate_start = app_js.index('function locationsOf(')
+    locate_end = app_js.index('\n  function ', locate_start + 1)
+    assert 'Array.isArray(issue.locations)' in app_js[locate_start:locate_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'locationsOf' not in app_js[jump_start:jump_end]
+
+    result = run_ui('''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) {
+            elements[id] = makeElement(id);
+            elements[id].id = id;
+          }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      const list = document.getElementById('issues-list');
+      let card = null;
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        const collect = (node) => {
+          if (node.dataset?.focusKey) focusables.push(node);
+          for (const child of node.children || []) collect(child);
+        };
+        collect(card);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const allText = (node) => String(node?.textContent || '') + (node?.children || []).map(allText).join(' ');
+      const findByClass = (node, className) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.className === className) return node;
+        for (const child of node.children || []) {
+          const found = findByClass(child, className);
+          if (found) return found;
+        }
+        return null;
+      };
+      const snapshot = () => {
+        const box = findByClass(card, 'issue-locations');
+        const text = allText(box);
+        return {
+          cardSelected: String(card.className).split(' ').includes('selected'),
+          locationsBoxExists: Boolean(box),
+          hasPath: text.includes('src/b.py'),
+          hasLine: text.includes('11'),
+          cursor: state.selectedIssue,
+          focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+        };
+      };
+
+      renderIssues();
+      const beforeJump = snapshot();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapshot();
+      // 对照：无 locations 时显示回退提示
+      const emptyCard = issueCard({...target, locations: []});
+      const emptyText = allText(findByClass(emptyCard, 'issue-locations'));
+      return {beforeJump, afterJump, jump, emptyFallback: emptyText.includes('服务未返回已验证的文件定位')};
+    ''')
+    assert result['jump'] is True
+    expected = {
+        'locationsBoxExists': True,
+        'hasPath': True,
+        'hasLine': True,
+    }
+    assert result['beforeJump'] == {
+        **expected,
+        'cardSelected': False,
+        'cursor': '',
+        'focusKey': '',
+    }
+    assert result['afterJump'] == {
+        **expected,
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['emptyFallback'] is True
