@@ -21914,3 +21914,141 @@ def test_ui_jump_source_hash_warning_isolation():
     assert result['sourceHashAfterClick'] == 'HASH a1b2c3d4e5f6a7b8'
     assert result['sourceHashTitle'] == 'a1b2c3d4e5f6a7b8'
     assert result['cardSelectedAfterClick'] is True
+
+
+def test_ui_jump_source_panel_failure_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert "$('file-meta').textContent = '读取失败';" in file_body
+    assert "$('source-hash').textContent = '未获取到文件内容';" in file_body
+    assert '} catch (error) {' in file_body
+    assert "$('file-meta').textContent = '只读';" in app_js  # 初始值
+    assert "$('source-hash').textContent = '文件内容仅从本地工具读取';" in app_js
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert '读取失败' not in app_js[jump_start:jump_end]
+    assert '未获取到文件内容' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('file-meta').textContent = '只读';  // 初始态
+      document.getElementById('source-hash').textContent = '文件内容仅从本地工具读取';
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      readable = (error) => String(error?.message || error);
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      // mock request 抛错：触发 openFile 的 catch 失败态
+      request = async () => { throw new Error('view_file failed'); };
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || '',
+        fileMeta: document.getElementById('file-meta').textContent,
+        sourceHash: document.getElementById('source-hash').textContent
+      };
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      return Promise.all((btn.listeners.click || []).map((listener) => listener())).then(() => ({
+        jump,
+        afterJump,
+        fileMetaAfterClick: document.getElementById('file-meta').textContent,
+        sourceHashAfterClick: document.getElementById('source-hash').textContent,
+        cardSelectedAfterClick: String(card.className).split(' ').includes('selected')
+      }));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+        'fileMeta': '只读',  # 跳转不更新
+        'sourceHash': '文件内容仅从本地工具读取',  # 跳转不更新
+    }
+    assert result['fileMetaAfterClick'] == '读取失败'
+    assert result['sourceHashAfterClick'] == '未获取到文件内容'
+    assert result['cardSelectedAfterClick'] is True
