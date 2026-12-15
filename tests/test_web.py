@@ -21513,3 +21513,139 @@ def test_ui_jump_stale_location_click_warning_isolation():
     assert result['changedSize'] == 0
     assert result['staleBeforeClick'] is True, repr(result)
     assert result['staleAfterClick'] is True
+
+
+def test_ui_jump_truncated_preview_warning_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert "if (data.truncated) warnings.push('当前预览已截断，可通过翻页继续读取。');" in file_body
+    assert "$('preview-warning').textContent = warnings.join(' ');" in file_body
+    assert "$('preview-warning').hidden = !warnings.length;" in file_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'warning' not in app_js[jump_start:jump_end]
+    assert 'truncated' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      // mock request 返回 truncated 数据，模拟点击后的预览读取
+      request = async () => ({data: {lines: ['x = 1'], total_lines: 1, truncated: true}});
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const jumpSnapshot = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        focusKey: globalThis.document.activeElement?.dataset?.focusKey || ''
+      };
+      // 跳转本身不预览：警告区仍为初始态
+      const beforeClickWarning = document.getElementById('preview-warning').textContent;
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      return Promise.all((btn.listeners.click || []).map((listener) => listener())).then(() => {
+        const warning = document.getElementById('preview-warning');
+        return {
+          jump,
+          jumpSnapshot,
+          beforeClickWarning: beforeClickWarning,
+          warningText: warning.textContent,
+          warningHidden: warning.hidden,
+          cardSelectedAfterClick: String(card.className).split(' ').includes('selected')
+        };
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['jumpSnapshot'] == {
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'focusKey': 'select:' + 'b' * 32,
+    }
+    assert result['beforeClickWarning'] == ''
+    assert result['warningText'] == '当前预览已截断，可通过翻页继续读取。'
+    assert result['warningHidden'] is False
+    assert result['cardSelectedAfterClick'] is True
