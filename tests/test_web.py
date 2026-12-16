@@ -23688,3 +23688,178 @@ def test_ui_jump_pagination_navigation_isolation():
         'targetLine': 55,
         'highlighted': ['55'],
     }
+
+
+def test_ui_jump_preview_warning_zone_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    reset_start = app_js.index('function resetPreview(')
+    reset_end = app_js.index('\n  async function ', reset_start + 1)
+    assert "$('preview-warning').hidden = true;" in app_js[reset_start:reset_end]
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert "$('preview-warning').hidden = true;" in file_body
+    assert 'const stale = location?.stale || data.stale || state.changedFiles.has(resolved);' in file_body
+    assert "$('preview-warning').textContent = warnings.join(' ');" in file_body
+    assert "$('preview-warning').hidden = !warnings.length;" in file_body
+    assert "if (stale) warnings.push('定位已过期或文件自上次读取后已变化。当前显示实时内容，请重新审查以验证证据。');" in file_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'resetPreview();' in app_js[adopt_start:adopt_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'preview-warning' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      document.getElementById('preview-warning').hidden = true;  // 初始隐藏
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      loadReviewHistory = () => {};
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      let callCount = 0;
+      tool = async () => {
+        callCount += 1;
+        if (callCount === 1) return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false};
+        return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false, stale: true};
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const warn = () => ({
+        hidden: document.getElementById('preview-warning').hidden,
+        text: document.getElementById('preview-warning').textContent
+      });
+      const clickKey = (node, key) => {
+        const btn = findByFocusKey(node, key);
+        for (const listener of (btn.listeners.click || [])) listener();
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {cardSelected: String(card.className).split(' ').includes('selected'), warn: warn()};
+      // 普通定位按钮点击（无 stale 标记）
+      clickKey(card, `location:${id}:src/b.py:11:`);
+      return settle().then(() => {
+        const afterNormal = warn();
+        // 改为 stale 定位按钮：location.stale=true + tool 返回 stale:true
+        state.audit.issues[0] = {...target, locations: [{path: 'src/b.py', line: '11', stale: true}]};
+        renderIssues();
+        clickKey(card, `location:${id}:src/b.py:11:`);
+        return settle().then(() => {
+          const afterStale = warn();
+          adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+          const afterAdopt = warn();
+          return {jump, afterJump, afterNormal, afterStale, afterAdopt};
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'warn': {'hidden': True, 'text': ''},
+    }
+    assert result['afterNormal'] == {'hidden': True, 'text': ''}
+    assert result['afterStale']['hidden'] is False
+    assert '定位已过期或文件自上次读取后已变化' in result['afterStale']['text']
+    # 事实纠偏：resetPreview 只隐藏告警区、不清空 textContent，故文本残留但不可见
+    assert result['afterAdopt']['hidden'] is True
+    assert '定位已过期或文件自上次读取后已变化' in result['afterAdopt']['text']
