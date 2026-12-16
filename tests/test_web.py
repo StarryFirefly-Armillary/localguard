@@ -23472,3 +23472,219 @@ def test_ui_jump_preview_object_pagination_isolation():
     assert result['afterAdopt']['paginationHidden'] is True
     assert result['afterAdopt']['previousDisabled'] is False
     assert result['afterAdopt']['nextDisabled'] is False
+
+
+def test_ui_jump_pagination_navigation_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    page_start = app_js.index('function renderPagination(')
+    page_end = app_js.index('\n  function ', page_start + 1)
+    page_body = app_js[page_start:page_end]
+    assert "$('jump-line').max = String(preview.total_lines);" in page_body
+    assert "$('jump-line').disabled = state.previewBusy;" in page_body
+    assert "$('jump-form').querySelector('button').disabled = state.previewBusy;" in page_body
+    # 三个监听器在启动区（run_ui 截断之后），静态断言存在 + 运行时按源码复刻
+    assert "$('previous-page').addEventListener('click', () => {" in app_js
+    assert 'openFile(preview.path, preview.targetLine, preview.location, Math.max(1, (Number(preview.start_line) || preview.requestedStart) - PAGE_SIZE));' in app_js
+    assert "$('next-page').addEventListener('click', () => {" in app_js
+    assert 'openFile(preview.path, preview.targetLine, preview.location, end + 1);' in app_js
+    assert "$('jump-form').addEventListener('submit', (event) => {" in app_js
+    assert 'openFile(state.preview.path, line, state.preview.location);' in app_js
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'preview-pagination' not in jump_body
+    assert 'jump-line' not in jump_body
+    assert 'jump-form' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      const jumpForm = document.getElementById('jump-form');
+      jumpForm.querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      renderTree = () => {};
+      // 按调用次数返回：1=中间页(含 line11)，2=下一页(start=41，含 line11 验证高亮不丢)，3=jump 页(含 line55)
+      let callCount = 0;
+      tool = async (name, args) => {
+        callCount += 1;
+        if (callCount === 1) return {lines: [{line: 11, text: 'TARGET = 11'}, {line: 22, text: 'a = 22'}],
+          total_lines: 60, start_line: 21, end_line: 40, truncated: false};
+        if (callCount === 2) return {lines: [{line: 11, text: 'TARGET = 11'}, {line: 55, text: 'b = 55'}],
+          total_lines: 60, start_line: 41, end_line: 60, truncated: false};
+        return {lines: [{line: 55, text: 'b = 55'}], total_lines: 60, start_line: 41, end_line: 60, truncated: false};
+      };
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const highlightedLines = () => {
+        const root = document.getElementById('code-preview').children[0];
+        return (root?.children || []).filter((row) => String(row.className).includes('highlighted')).map((row) => row.dataset.line);
+      };
+      const clickKey = (node, key) => {
+        const btn = findByFocusKey(node, key);
+        for (const listener of (btn.listeners.click || [])) listener();
+      };
+      // 启动区绑定不在 run_ui 截断内，按真实源码逐字复刻
+      document.getElementById('previous-page').addEventListener('click', () => {
+        const preview = state.preview;
+        if (!preview || state.previewBusy) return;
+        openFile(preview.path, preview.targetLine, preview.location, Math.max(1, (Number(preview.start_line) || preview.requestedStart) - 200));
+      });
+      document.getElementById('next-page').addEventListener('click', () => {
+        const preview = state.preview;
+        if (!preview || state.previewBusy) return;
+        const end = Number(preview.end_line) || Math.min(preview.total_lines, preview.requestedStart + 200 - 1);
+        openFile(preview.path, preview.targetLine, preview.location, end + 1);
+      });
+      jumpForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const line = Number(document.getElementById('jump-line').value);
+        if (!state.preview || state.previewBusy || !Number.isInteger(line) || line < 1 || line > state.preview.total_lines) return;
+        openFile(state.preview.path, line, state.preview.location);
+      });
+      const fire = (elementId, type, event) => {
+        for (const listener of (document.getElementById(elementId).listeners[type] || [])) listener(event);
+      };
+
+      renderIssues();
+      // 初始态（启动区 reset 不在 run_ui 截断内，手动建立）
+      document.getElementById('preview-pagination').hidden = true;
+      document.getElementById('jump-line').max = '';
+      const jump = jumpToNextUnreviewed();
+      const jumpSnap = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        jumpLineMax: document.getElementById('jump-line').max,
+        paginationHidden: document.getElementById('preview-pagination').hidden
+      };
+      clickKey(card, `location:${id}:src/b.py:11:`);
+      return settle().then(() => {
+        const afterOpen = {
+          jumpLineMax: document.getElementById('jump-line').max,
+          jumpLineDisabled: document.getElementById('jump-line').disabled,
+          previousDisabled: document.getElementById('previous-page').disabled,
+          nextDisabled: document.getElementById('next-page').disabled,
+          requestedStart: state.preview.requestedStart,
+          targetLine: state.preview.targetLine,
+          highlighted: highlightedLines()
+        };
+        fire('next-page', 'click');
+        return settle().then(() => {
+          const afterNext = {
+            requestedStart: state.preview.requestedStart,
+            targetLine: state.preview.targetLine,
+            highlighted: highlightedLines()
+          };
+          document.getElementById('jump-line').value = '55';
+          fire('jump-form', 'submit', {preventDefault() {}});
+          return settle().then(() => ({
+            jump, jumpSnap, afterOpen, afterNext,
+            afterJump: {
+              requestedStart: state.preview.requestedStart,
+              targetLine: state.preview.targetLine,
+              highlighted: highlightedLines()
+            }
+          }));
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['jumpSnap'] == {
+        'cardSelected': True,
+        'jumpLineMax': '',  # 跳转不触碰 jump-line/pagination
+        'paginationHidden': True,
+    }
+    assert result['afterOpen'] == {
+        'jumpLineMax': '60',
+        'jumpLineDisabled': False,
+        'previousDisabled': False,  # start=21>1
+        'nextDisabled': False,  # end=40<60
+        'requestedStart': 1,
+        'targetLine': 11,
+        'highlighted': ['11'],
+    }
+    assert result['afterNext'] == {
+        'requestedStart': 41,  # pageStart = end(40) + 1
+        'targetLine': 11,  # 翻页保留 targetLine
+        'highlighted': ['11'],  # 第 11 行高亮不丢
+    }
+    assert result['afterJump'] == {
+        'requestedStart': 15,  # jump 行号 55 → start=max(1,55-40)=15
+        'targetLine': 55,
+        'highlighted': ['55'],
+    }
