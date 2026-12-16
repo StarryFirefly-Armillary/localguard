@@ -23077,3 +23077,201 @@ def test_ui_jump_target_line_highlight_isolation():
         {'className': 'code-line', 'line': '12', 'ariaLabel': '第 12 行'},
     ]
     assert result['cardSelectedAfterClick'] is True
+
+
+def test_ui_jump_preview_epoch_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert 'const epoch = ++state.previewEpoch;' in file_body
+    assert 'state.previewBusy = true;' in file_body
+    assert 'if (epoch !== state.previewEpoch) return;' in file_body
+    assert 'if (epoch === state.previewEpoch) { state.previewBusy = false;' in file_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'resetPreview();' in app_js[adopt_start:adopt_end]
+    reset_start = app_js.index('function resetPreview(')
+    reset_end = app_js.index('\n  function ', reset_start + 1)
+    assert 'state.previewEpoch += 1;' in app_js[reset_start:reset_end]
+    assert 'state.previewBusy = false;' in app_js[reset_start:reset_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'previewEpoch' not in jump_body
+    assert 'previewBusy' not in jump_body
+    assert 'code-preview' not in jump_body
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const newId = 'c'.repeat(32);
+      const oldTarget = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: newId, title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [],
+        locations: [{path: 'src/new.py', line: '5'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.audit = {audit_id: 'old-audit', root: 'C:/repo-old', status: 'completed', issues: [oldTarget]};
+      // adoptAudit 依赖的副作用全部 mock
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      loadReviewHistory = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      // renderCode 用真实实现：新审计点击后能看到实际渲染
+      // 延迟 promise：制造旧审计在途读取
+      let pendingOld;
+      let callCount = 0;
+      tool = (name, args) => {
+        callCount += 1;
+        if (callCount === 1) return new Promise((resolve) => { pendingOld = resolve; });
+        return Promise.resolve({lines: [{line: 5, text: 'new_file_content'}], total_lines: 5, truncated: false});
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const codeLines = () => {
+        const root = document.getElementById('code-preview').children[0];
+        return (root?.children || [])
+          .filter((row) => String(row.className).includes('code-line'))
+          .map((row) => (row.children[1]?.children || []).map((t) => t.textContent).join(''));
+      };
+      const clickKey = (node, key) => {
+        const btn = findByFocusKey(node, key);
+        for (const listener of (btn.listeners.click || [])) listener();
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        previewBusy: state.previewBusy,
+        epoch: state.previewEpoch,
+        codeLines: codeLines()
+      };
+      // 旧审计定位按钮点击 → 发起在途读取（pending）
+      clickKey(card, `location:${id}:src/b.py:11:`);
+      const epochAtOldClick = state.previewEpoch;
+      // 切到新审计：adoptAudit → resetPreview 递增 epoch，旧在途读取失效
+      adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+      const afterAdopt = {epoch: state.previewEpoch, busy: state.previewBusy, codeLines: codeLines()};
+      // resolve 旧读取：被 epoch 守卫丢弃，不写 #code-preview
+      pendingOld({lines: [{line: 11, text: 'OLD = 1'}], total_lines: 11, truncated: false});
+      return settle().then(() => {
+        const afterStaleResolve = {epoch: state.previewEpoch, busy: state.previewBusy, codeLines: codeLines()};
+        // 新审计定位按钮点击：渲染新文件
+        renderIssues();
+        const newCard = card;
+        clickKey(newCard, `location:${newId}:src/new.py:5:`);
+        return settle().then(() => ({
+          jump, afterJump, epochAtOldClick, afterAdopt, afterStaleResolve,
+          afterNewClick: {epoch: state.previewEpoch, busy: state.previewBusy, codeLines: codeLines()},
+          cardSelectedAfterNewClick: String(newCard.className).split(' ').includes('selected'),
+        }));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'previewBusy': False,
+        'epoch': 0,
+        'codeLines': [],
+    }
+    assert result['epochAtOldClick'] == 1  # openFile 递增代际
+    assert result['afterAdopt']['epoch'] > result['epochAtOldClick']  # adoptAudit 使旧读取失效
+    assert result['afterAdopt']['busy'] is False
+    assert result['afterAdopt']['codeLines'] == []
+    assert result['afterStaleResolve']['codeLines'] == []  # 旧在途读取被丢弃
+    assert result['afterStaleResolve']['busy'] is False
+    assert result['afterNewClick']['codeLines'] == ['new_file_content']  # 新审计渲染
+    assert result['afterNewClick']['busy'] is False
+    # adoptAudit 清空 selectedIssue：切换审计后新卡不带 selected（真实语义）
+    assert result['cardSelectedAfterNewClick'] is False
