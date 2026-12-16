@@ -22777,3 +22777,155 @@ def test_ui_jump_file_path_display_isolation():
     assert result['filePathAfterClick'] == 'src/b.py'  # 真实 relativePath 相对化
     assert result['filePathTitle'] == 'C:/repo/src/b.py'
     assert result['cardSelectedAfterClick'] is True
+
+
+def test_ui_jump_code_preview_render_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    code_start = app_js.index('function renderCode(')
+    code_end = app_js.index('\n  function ', code_start + 1)
+    code_body = app_js[code_start:code_end]
+    # 事实纠偏：data.lines 是 [{line, text, tokens?}]，非字符串数组
+    assert "data.lines.forEach((line) => {" in code_body
+    assert "if (!line || !Number.isInteger(line.line) || line.line < 1 || line.line > data.total_lines || seen.has(line.line)) return;" in code_body
+    assert "const container = node('div', 'code-lines');" in code_body
+    assert "const number = node('span', 'line-number', line.line);" in code_body
+    assert "appendTokens(code, line);" in code_body
+    assert "const source = text(line.text);" in app_js
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    assert 'renderCode(data, targetLine, pageStart !== null);' in app_js[file_start:file_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'renderCode' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();  // 同步执行，便于断言
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      // 真实 {line, text} 结构；不 mock renderCode/appendTokens
+      tool = async () => ({lines: [{line: 1, text: 'x = 1'}, {line: 2, text: 'y = 2'}], total_lines: 2, truncated: false});
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const codeSnapshot = () => {
+        const preview = document.getElementById('code-preview');
+        const root = preview.children[0];
+        return {
+          rootClass: root?.className || null,
+          text: (root?.children || []).map((row) => row.children.map((c) => c.children.map((t) => t.textContent).join('')).join('')).join('|')
+        };
+      };
+
+      // 初始占位（启动区 reset 逻辑不在 run_ui 截断内，手动建立）
+      const initialPlaceholder = document.createElement('div');
+      initialPlaceholder.className = 'empty-state preview-empty';
+      document.getElementById('code-preview').replaceChildren(initialPlaceholder);
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        code: codeSnapshot()
+      };
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      for (const listener of (btn.listeners.click || [])) listener();
+      return new Promise((resolve) => setTimeout(resolve, 0)).then(() => ({
+        jump, afterJump,
+        codeAfterClick: codeSnapshot(),
+        cardSelectedAfterClick: String(card.className).split(' ').includes('selected')
+      }));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'code': {
+            'rootClass': 'empty-state preview-empty',
+            'text': '',
+        },
+    }
+    assert result['codeAfterClick'] == {
+        'rootClass': 'code-lines',
+        'text': 'x = 1|y = 2',  # 两行代码内容（行号 span 无子节点，snapshot 只取文本）
+    }
+    assert result['cardSelectedAfterClick'] is True
