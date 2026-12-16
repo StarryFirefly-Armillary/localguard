@@ -23275,3 +23275,200 @@ def test_ui_jump_preview_epoch_isolation():
     assert result['afterNewClick']['busy'] is False
     # adoptAudit 清空 selectedIssue：切换审计后新卡不带 selected（真实语义）
     assert result['cardSelectedAfterNewClick'] is False
+
+
+def test_ui_jump_preview_object_pagination_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert 'state.preview = { ...data, path: resolved, targetLine, location, requestedStart: start };' in file_body
+    assert 'state.preview = null;' in file_body
+    page_start = app_js.index('function renderPagination(')
+    page_end = app_js.index('\n  function ', page_start + 1)
+    page_body = app_js[page_start:page_end]
+    assert "$('preview-pagination').hidden = !preview || !preview.total_lines;" in page_body
+    assert "$('previous-page').disabled = state.previewBusy || start <= 1;" in page_body
+    assert "$('next-page').disabled = state.previewBusy || end >= preview.total_lines;" in page_body
+    reset_start = app_js.index('function resetPreview(')
+    reset_end = app_js.index('\n  async function ', reset_start + 1)
+    reset_body = app_js[reset_start:reset_end]
+    assert 'state.preview = null;' in reset_body
+    # 事实纠偏：resetPreview 不调 renderPagination，故 adoptAudit 后按钮 disabled 不重置
+    assert 'renderPagination' not in reset_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'resetPreview();' in app_js[adopt_start:adopt_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'state.preview' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      document.getElementById('preview-pagination').hidden = true;
+      document.getElementById('previous-page').disabled = true;
+      document.getElementById('next-page').disabled = true;
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newId = 'c'.repeat(32);
+      const newTarget = {id: newId, title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'old-audit', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      loadReviewHistory = () => {};
+      renderTree = () => {};
+      // 中间页数据：start_line=21/end_line=40/total_lines=60 使 previous 与 next 都可用
+      tool = async () => ({lines: [{line: 21, text: 'a = 1'}, {line: 22, text: 'b = 2'}],
+        total_lines: 60, start_line: 21, end_line: 40, truncated: false});
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' || selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const codeLines = () => {
+        const root = document.getElementById('code-preview').children[0];
+        return (root?.children || []).filter((row) => String(row.className).includes('code-line')).length;
+      };
+      const snap = () => ({
+        previewNull: state.preview === null,
+        codeLines: codeLines(),
+        paginationHidden: document.getElementById('preview-pagination').hidden,
+        previousDisabled: document.getElementById('previous-page').disabled,
+        nextDisabled: document.getElementById('next-page').disabled
+      });
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      const key = `location:${id}:src/b.py:11:`;
+      const btn = findByFocusKey(card, key);
+      for (const listener of (btn.listeners.click || [])) listener();
+      return settle().then(() => {
+        const afterClick = snap();
+        const preview = state.preview || {};
+        const previewFields = {
+          path: preview.path, targetLine: preview.targetLine,
+          location: preview.location, requestedStart: preview.requestedStart,
+          totalLines: preview.total_lines, startLine: preview.start_line, endLine: preview.end_line
+        };
+        adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+        const afterAdopt = snap();
+        return {jump, afterJump, afterClick, previewFields, afterAdopt};
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'previewNull': True,
+        'codeLines': 0,
+        'paginationHidden': True,
+        'previousDisabled': True,
+        'nextDisabled': True,
+    }
+    assert result['previewFields'] == {
+        'path': 'C:/repo/src/b.py',
+        'targetLine': 11,
+        'location': {'path': 'src/b.py', 'line': '11'},
+        'requestedStart': 1,
+        'totalLines': 60,
+        'startLine': 21,
+        'endLine': 40,
+    }
+    assert result['afterClick']['previewNull'] is False
+    assert result['afterClick']['paginationHidden'] is False
+    assert result['afterClick']['previousDisabled'] is False  # start=21>1
+    assert result['afterClick']['nextDisabled'] is False  # end=40<60
+    # resetPreview 置 preview=null 并隐藏分页区，但不重置按钮 disabled（真实语义）
+    assert result['afterAdopt']['previewNull'] is True
+    assert result['afterAdopt']['paginationHidden'] is True
+    assert result['afterAdopt']['previousDisabled'] is False
+    assert result['afterAdopt']['nextDisabled'] is False
