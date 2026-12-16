@@ -22508,3 +22508,141 @@ def test_ui_jump_tree_render_state_isolation():
         {'className': 'tree-entry file active', 'text': 'b.py'},
     ]
     assert result['cardSelectedAfterClick'] is True
+
+
+def test_ui_jump_tree_entry_click_navigation_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    tree_start = app_js.index('function renderTree(')
+    tree_end = app_js.index('\n  function ', tree_start + 1)
+    tree_body = app_js[tree_start:tree_end]
+    assert 'button.dataset.path = path;' in tree_body
+    assert "button.addEventListener('click', () => {" in tree_body
+    assert '} else openFile(path);  // browse without marking line 1 as a location' in tree_body
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    assert "$('file-path').textContent = relativePath(resolved);" in app_js[file_start:file_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'renderTree' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeRoot = 'C:/repo';
+      state.treeEntries = [{path: 'src/b.py', name: 'b.py', type: 'file', depth: 1}];
+      state.collapsedFolders = new Set();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      issueGroupMode = () => 'flat';
+      announce = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      relativePath = (value) => value;
+      samePath = (a, b) => a === b;
+      renderCode = () => {};
+      renderPagination = () => {};
+      tool = async () => ({lines: ['x = 1'], total_lines: 1, truncated: false});
+      const realRenderTree = renderTree;
+      let treeRenders = 0;
+      renderTree = () => { treeRenders += 1; realRenderTree(); };
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      renderIssues();
+      // 树在跳转前已渲染（审计加载时），记录基线；跳转本身不渲染树
+      renderTree();
+      const rendersBeforeJump = treeRenders;
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        cursor: state.selectedIssue,
+        treeRenders: treeRenders - rendersBeforeJump
+      };
+      // 取真实树条目按钮（dataset.path 为 resolvePath 绝对路径）
+      const tree = document.getElementById('file-tree');
+      const entry = tree.children[0].children[0].children[0];
+      const clickedPath = entry.dataset.path;
+      for (const listener of (entry.listeners.click || [])) listener();
+      return settle().then(() => ({
+        jump, afterJump, clickedPath,
+        filePath: document.getElementById('file-path').textContent,
+        fileMeta: document.getElementById('file-meta').textContent,
+        cardSelectedAfterClick: String(card.className).split(' ').includes('selected'),
+        cursorAfterClick: state.selectedIssue
+      }));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'cursor': 'b' * 32,
+        'treeRenders': 0,  # 跳转不渲染树
+    }
+    assert result['clickedPath'] == 'C:/repo/src/b.py'
+    # relativePath 在沙箱中 mock 为恒等，故 #file-path 显示 resolved 绝对路径
+    assert result['filePath'] == 'C:/repo/src/b.py'  # openFile 导航到树条目路径
+    assert result['fileMeta'] == '1 行 · 只读'
+    assert result['cardSelectedAfterClick'] is True
+    assert result['cursorAfterClick'] == 'b' * 32
