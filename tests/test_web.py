@@ -23863,3 +23863,183 @@ def test_ui_jump_preview_warning_zone_isolation():
     # 事实纠偏：resetPreview 只隐藏告警区、不清空 textContent，故文本残留但不可见
     assert result['afterAdopt']['hidden'] is True
     assert '定位已过期或文件自上次读取后已变化' in result['afterAdopt']['text']
+
+
+def test_ui_jump_preview_alert_bar_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    reset_start = app_js.index('function resetPreview(')
+    reset_end = app_js.index('\n  async function ', reset_start + 1)
+    assert "alertIn('preview-alert', '');" in app_js[reset_start:reset_end]
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    file_body = app_js[file_start:file_end]
+    assert "alertIn('preview-alert', '');" in file_body
+    assert "alertIn('preview-alert', '文件定位无效，或目标不在当前审查根目录内。');" in file_body
+    assert "alertIn('preview-alert', '本地会话未就绪，请重新连接后打开文件。', bootstrap, '重新连接');" in file_body
+    assert "alertIn('preview-alert', readable(error), () => openFile(resolved, targetLine, location, pageStart), '重新读取');" in file_body
+    assert 'if (epoch !== state.previewEpoch) return;' in file_body  # catch 受 epoch 守卫
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'preview-alert' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      // alertIn/announce/readable 用真实实现：观察 DOM 写入
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      announce = () => {};
+      let callCount = 0;
+      let rejectOld;
+      tool = (name, args) => {
+        callCount += 1;
+        if (callCount === 1) return Promise.resolve({lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false});
+        if (callCount === 2) return Promise.resolve().then(() => { throw new ApiError('view_file failed'); });
+        // 第 3 次：延迟 reject，制造在途失败（adoptAudit 后 resolve）
+        return new Promise((resolve, reject) => { rejectOld = reject; });
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const alertSnap = () => {
+        const el = document.getElementById('preview-alert');
+        return {hidden: el.hidden, text: (el.children[0]?.textContent) || '', children: el.children.length};
+      };
+      const clickKey = (node, key) => {
+        const btn = findByFocusKey(node, key);
+        for (const listener of (btn.listeners.click || [])) listener();
+      };
+
+      renderIssues();
+      // 初始告警条为空且隐藏（启动区 reset 不在 run_ui 截断内，手动建立）
+      document.getElementById('preview-alert').hidden = true;
+      document.getElementById('preview-alert').replaceChildren();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {cardSelected: String(card.className).split(' ').includes('selected'), alert: alertSnap()};
+      // 成功读取
+      clickKey(card, `location:${id}:src/b.py:11:`);
+      return settle().then(() => {
+        const afterSuccess = {alert: alertSnap(), previewNull: state.preview === null};
+        // 失败读取（ApiError）
+        clickKey(card, `location:${id}:src/b.py:11:`);
+        return settle().then(() => {
+          const afterFail = {alert: alertSnap(), previewNull: state.preview === null};
+          // 在途失败：发起后立刻 adoptAudit 递增代际，再 reject 旧失败
+          clickKey(card, `location:${id}:src/b.py:11:`);
+          adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+          const afterAdopt = alertSnap();
+          rejectOld(new ApiError('STALE = failed'));
+          return settle().then(() => ({
+            jump, afterJump, afterSuccess, afterFail, afterAdopt,
+            afterStaleReject: alertSnap()
+          }));
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'cardSelected': True, 'alert': {'hidden': True, 'text': '', 'children': 0}}
+    assert result['afterSuccess'] == {'alert': {'hidden': True, 'text': '', 'children': 0}, 'previewNull': False}
+    assert result['afterFail']['alert']['hidden'] is False
+    assert 'view_file failed' in result['afterFail']['alert']['text']
+    assert result['afterFail']['alert']['children'] >= 1  # 错误文案 + 重新读取按钮
+    assert result['afterFail']['previewNull'] is True
+    # adoptAudit 清空告警条（hidden=True、无子节点），旧失败回调被 epoch 守卫丢弃
+    assert result['afterAdopt'] == {'hidden': True, 'text': '', 'children': 0}
+    assert result['afterStaleReject'] == {'hidden': True, 'text': '', 'children': 0}
