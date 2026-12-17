@@ -25847,3 +25847,349 @@ def test_ui_jump_stat_card_isolation():
         'note': '当前范围内的工具发现', 'reviewNote': '1 项已人工标记',
     }
     assert result['afterBaseline']['note'] == '对比上次：新增 0 · 消失 0'
+
+
+def test_ui_jump_coverage_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    cov_start = app_js.index('function renderCoverage()')
+    cov_end = app_js.index('\n  function ', cov_start + 1)
+    cov_body = app_js[cov_start:cov_end]
+    assert "const warnings = [...state.environmentWarnings];" in cov_body
+    assert "if (state.audit?.truncated) warnings.push('服务端已截断结果。当前列表可能不完整，请结合导出报告与本地日志复核。');" in cov_body
+    assert "$('coverage-panel').hidden = !warnings.length;" in cov_body
+    assert "[...new Set(warnings)].map((warning) => {" in cov_body
+    assert "const zh = explanations[warning];" in cov_body
+    assert "if (zh && zh !== warning) {" in cov_body
+    assert "node('span', 'coverage-zh', text(zh))" in cov_body
+    assert "node('details', 'coverage-raw')" in cov_body
+    assert "node('summary', '', '查看原文')" in cov_body
+    audit_start = app_js.index('function renderAudit()')
+    audit_end = app_js.index('\n  function ', audit_start + 1)
+    assert 'renderCoverage();' in app_js[audit_start:audit_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'renderCoverage' not in app_js[jump_start:jump_end]
+    assert 'coverage-panel' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.environmentWarnings = [];
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      renderStats = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      const snap = () => {
+        const panel = document.getElementById('coverage-panel');
+        const list = document.getElementById('coverage-warnings');
+        return {
+          hidden: panel.hidden,
+          items: (list.children || []).map((li) => ({
+            cls: li.className,
+            zh: li.children[0]?.className === 'coverage-zh' ? li.children[0].textContent : null,
+            plain: li.children[0]?.className === 'coverage-zh' ? null : (li.children[0]?.textContent || null),
+            raw: (() => {
+              const d = li.children.find((c) => c.tag === 'details');
+              if (!d) return null;
+              const summary = d.children.find((c) => c.tag === 'summary');
+              const span = d.children.find((c) => c.tag === 'span');
+              return {cls: d.className, summary: summary?.textContent, text: span?.textContent};
+            })()
+          }))
+        };
+      };
+
+      renderCoverage();
+      const initial = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      state.audit.warnings = ['scanner-x: 部分文件不可读'];
+      state.audit.warning_explanations = {'scanner-x: 部分文件不可读': '扫描器 X 部分文件不可读'};
+      renderCoverage();
+      const withWarning = snap();
+      state.audit.truncated = true;
+      renderCoverage();
+      const withTruncated = snap();
+      return {jump, initial, afterJump, withWarning, withTruncated};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['initial'] == {'hidden': True, 'items': []}
+    assert result['afterJump'] == result['initial']  # 跳转不碰覆盖率面板
+    assert result['withWarning']['hidden'] is False
+    assert len(result['withWarning']['items']) == 1
+    assert result['withWarning']['items'][0]['cls'] == 'coverage-item'
+    assert result['withWarning']['items'][0]['zh'] == '扫描器 X 部分文件不可读'
+    assert result['withWarning']['items'][0]['raw'] == {
+        'cls': 'coverage-raw',
+        'summary': '查看原文',
+        'text': 'scanner-x: 部分文件不可读',
+    }
+    assert result['withWarning']['items'][0]['plain'] is None  # 有释义 → 原文进 details，不设 plain
+    assert result['withTruncated']['hidden'] is False
+    assert len(result['withTruncated']['items']) == 2
+    assert result['withTruncated']['items'][1]['zh'] is None
+    assert result['withTruncated']['items'][1]['raw'] is None  # 无释义 → 仅原文 span
+    assert '服务端已截断结果' in result['withTruncated']['items'][1]['plain']
+
+
+def test_ui_jump_log_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    reset_start = app_js.index('function resetLogs()')
+    reset_end = app_js.index('\n  function ', reset_start + 1)
+    reset_body = app_js[reset_start:reset_end]
+    assert 'state.logSince = 0;' in reset_body
+    assert 'state.logTails = 0;' in reset_body
+    assert "node('li', 'log-empty', '等待审查任务，开始后实时显示后台事件。')" in reset_body
+    assert "$('log-count').textContent = '0 条';" in reset_body
+    append_start = app_js.index('function appendLogs(')
+    append_end = app_js.index('\n  async function ', append_start + 1)
+    append_body = app_js[append_start:append_end]
+    assert 'if (!Number.isInteger(entry.id) || entry.id <= state.logSince) continue;' in append_body
+    assert 'state.logSince = entry.id;' in append_body
+    assert "node('li', `log-entry level-${text(entry.level, 'info')}`)" in append_body
+    assert 'node(\'time\', \'\', stamp)' in append_body
+    assert "node('span', 'log-msg', text(entry.message, entry.event))" in append_body
+    assert 'while (list.children.length > 400) list.removeChild(list.firstChild);' in append_body
+    assert "$('log-count').textContent = `${list.children.length} 条`;" in append_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'resetLogs();' in app_js[adopt_start:adopt_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'logSince' not in jump_body and 'appendLogs' not in jump_body and 'log-list' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+        scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        get firstChild() { return this.children[0] || null; },
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        querySelector(sel) {
+          const cls = sel.replace('.', '');
+          const walk = (nodes) => {
+            for (const n of nodes) {
+              if (String(n.className).split(' ').includes(cls)) return n;
+              const found = walk(n.children || []);
+              if (found) return found;
+            }
+            return null;
+          };
+          return walk(this.children);
+        },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.logTimer = null;
+      state.logSince = 0;
+      state.logTails = 0;
+      state.logPaused = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      updateControls = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      announce = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      const snap = () => {
+        const list = document.getElementById('log-list');
+        return {
+          count: document.getElementById('log-count').textContent,
+          logSince: state.logSince,
+          entries: (list.children || []).map((li) => ({
+            cls: li.className,
+            text: li.children.length ? null : li.textContent,  // log-empty 文本直入 textContent
+            time: li.children[0]?.textContent ?? null,
+            msg: li.children[1]?.textContent ?? null
+          }))
+        };
+      };
+
+      resetLogs();
+      const initial = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      appendLogs([
+        {id: 1, level: 'info', time: 1760000000, message: '任务已入队'},
+        {id: 2, level: 'warn', time: 1760000001, message: '扫描器超时'}
+      ]);
+      const afterAppend = snap();
+      appendLogs([{id: 2, level: 'warn', time: 1760000001, message: '扫描器超时'}]);
+      const afterDuplicate = snap();
+      adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [target]});
+      const afterAdopt = snap();
+      return {jump, initial, afterJump, afterAppend, afterDuplicate, afterAdopt};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['initial'] == {
+        'count': '0 条', 'logSince': 0,
+        'entries': [{'cls': 'log-empty', 'text': '等待审查任务，开始后实时显示后台事件。', 'time': None, 'msg': None}],
+    }
+    assert result['afterJump'] == result['initial']  # 跳转不碰日志面板
+    assert result['afterAppend']['count'] == '2 条'
+    assert result['afterAppend']['logSince'] == 2
+    assert len(result['afterAppend']['entries']) == 2
+    assert result['afterAppend']['entries'][0]['cls'] == 'log-entry level-info'
+    assert result['afterAppend']['entries'][0]['text'] is None
+    assert result['afterAppend']['entries'][1]['cls'] == 'log-entry level-warn'
+    assert result['afterAppend']['entries'][1]['msg'] == '扫描器超时'
+    assert result['afterAppend']['entries'][0]['time'] not in (None, '', '--:--:--')  # time 已渲染
+    assert result['afterDuplicate'] == result['afterAppend']  # id 守卫：重复 id 不增
+    assert result['afterAdopt'] == result['initial']  # adoptAudit 调 resetLogs 回占位
