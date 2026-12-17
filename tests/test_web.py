@@ -24983,3 +24983,171 @@ def test_ui_jump_tree_collapse_state_isolation():
         'collapsedSize': 0,
         'treeView': [],  # adoptAudit 重置为占位，树条目清空
     }
+
+
+def test_ui_jump_tree_load_failure_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    load_start = app_js.index('async function loadTree(')
+    load_end = app_js.index('\n  async function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'state.treeBusy = true;' in load_body
+    assert 'if (epoch !== state.treeEpoch) return;' in load_body
+    assert "$('file-tree').replaceChildren(node('p', 'tree-placeholder', readable(error)));" in load_body
+    assert "const retry = node('button', 'text-button', '重新读取目录');" in load_body
+    assert "retry.addEventListener('click', () => { if (state.ready) loadTree(); else bootstrap().then(() => loadTree()); });" in load_body
+    assert 'if (epoch === state.treeEpoch) { state.treeBusy = false; updateControls(); }' in load_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'treeBusy' not in app_js[jump_start:jump_end]
+    assert 'treeEpoch' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.treeBusy = false;
+      state.treeRoot = 'C:/repo';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      updateControls = () => {};
+      renderPagination = () => {};
+      renderCode = () => {};
+      bootstrap = () => Promise.resolve();
+      // 第一次失败用立即 reject；第二次在途失败用延迟 reject
+      let callCount = 0;
+      let pendingReject;
+      tool = (name) => {
+        callCount += 1;
+        if (callCount === 2) return new Promise((_, reject) => { pendingReject = reject; });
+        return Promise.reject(new ApiError('目录读取失败'));
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const treeView = () => {
+        const container = document.getElementById('file-tree');
+        const root = container.children[0];
+        return {
+          className: root?.className || null,
+          text: root?.textContent || '',
+          // retry 按钮 append 到 #file-tree，与占位 p 同级（非 p 的子节点）
+          retry: container.children.some((c) => String(c.className).includes('text-button') && c.textContent === '重新读取目录')
+        };
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {treeBusy: state.treeBusy, treeEpoch: state.treeEpoch};
+      return loadTree().then(() => settle()).then(() => {
+        const afterFail = {treeBusy: state.treeBusy, tree: treeView()};
+        // 在途失败：loadTree 发起后 pending，adoptAudit 递增 treeEpoch 后 reject 旧失败
+        loadTree();  // callCount=2 → 延迟 reject
+        const epochAfterStart = state.treeEpoch;
+        adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+        const afterAdopt = {treeEpoch: state.treeEpoch, tree: treeView()};
+        pendingReject(new ApiError('旧目录读取失败'));
+        return settle().then(() => ({
+          jump, afterJump, afterFail, epochAfterStart, afterAdopt,
+          afterStaleReject: {treeBusy: state.treeBusy, tree: treeView()}
+        }));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'treeBusy': False, 'treeEpoch': 0}
+    assert result['afterFail']['treeBusy'] is False
+    assert result['afterFail']['tree']['className'] == 'tree-placeholder'
+    assert '目录读取失败' in result['afterFail']['tree']['text']
+    assert result['afterFail']['tree']['retry'] is True
+    assert result['afterAdopt']['treeEpoch'] > result['epochAfterStart']
+    assert result['afterAdopt']['tree']['text'] == '等待审查任务返回根目录…'
+    assert result['afterStaleReject']['tree']['text'] == '等待审查任务返回根目录…'  # 旧失败被守卫丢弃
+    # 事实纠偏：旧在途读取被 epoch 守卫丢弃后，finally 的 epoch 守卫同样不成立，
+    # treeBusy 不被清理而残留 True（adoptAudit 也不重置 treeBusy）
+    assert result['afterStaleReject']['treeBusy'] is True
