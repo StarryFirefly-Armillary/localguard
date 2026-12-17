@@ -24408,3 +24408,217 @@ def test_ui_jump_stale_source_isolation():
     assert '定位已过期或文件自上次读取后已变化' in result['afterDataStale']['warn']['text']
     # adoptAudit 清空 changedFiles/fileHashes
     assert result['afterAdopt'] == {'changedSize': 0, 'hashSize': 0, 'hashA': None}
+
+
+def test_ui_jump_tree_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    # 事实纠偏：无 #tree-panel；树渲染到 #file-tree
+    assert 'tree-panel' not in app_js
+    load_start = app_js.index('async function loadTree(')
+    load_end = app_js.index('\n  async function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'const epoch = ++state.treeEpoch;' in load_body
+    assert "state.treeEntries = Array.isArray(data.entries) ? data.entries.filter((entry) => entry && ['file', 'directory'].includes(entry.type)) : [];" in load_body
+    assert "await tool('list_tree', { path: root, max_depth: 4 })" in load_body
+    assert 'if (epoch !== state.treeEpoch || root !== state.treeRoot) return;' in load_body
+    tree_start = app_js.index('function renderTree(')
+    tree_end = app_js.index('\n  function ', tree_start + 1)
+    assert "$('file-tree').replaceChildren" in app_js[tree_start:tree_end]
+    assert "} else openFile(path);  // browse without marking line 1 as a location" in app_js[tree_start:tree_end]
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.treeEpoch += 1;' in adopt_body
+    assert "state.treeRoot = '';" in adopt_body
+    assert 'state.treeEntries = [];' in adopt_body
+    assert 'state.collapsedFolders.clear();' in adopt_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'treeEntries' not in app_js[jump_start:jump_end]
+    assert 'file-tree' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      // 初始树占位（启动区 reset 不在 run_ui 截断内）
+      const ph = document.createElement('p');
+      ph.className = 'tree-placeholder';
+      ph.textContent = '等待审查任务返回根目录…';
+      document.getElementById('file-tree').replaceChildren(ph);
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.treeBusy = false;
+      state.treeRoot = '';  // 跳转时树根为空（未加载）
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      updateControls = () => {};
+      renderPagination = () => {};
+      // tool: list_tree 返回目录；view_file 返回代码（无高亮，文件浏览 targetLine=null）
+      let viewFileCalls = 0;
+      tool = async (name, args) => {
+        if (name === 'list_tree') return {entries: [
+          {path: 'src', name: 'src', type: 'directory', depth: 0},
+          {path: 'src/b.py', name: 'b.py', type: 'file', depth: 1}
+        ], truncated: false};
+        viewFileCalls += 1;
+        return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false};
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const treeRootClass = () => document.getElementById('file-tree').children[0]?.className || null;
+      const highlighted = () => {
+        const root = document.getElementById('code-preview').children[0];
+        return (root?.children || []).filter((row) => String(row.className).includes('highlighted')).length;
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        treeEntriesLen: state.treeEntries.length,
+        treeRootClass: treeRootClass()
+      };
+      // 模拟 loadTree 成功：设置 treeRoot 后拉取
+      state.treeRoot = 'C:/repo';
+      return loadTree().then(() => {
+        const afterLoad = {
+          treeEntriesLen: state.treeEntries.length,
+          treeRootClass: treeRootClass(),
+          buttons: (() => {
+            const ul = document.getElementById('file-tree').children[0];
+            return (ul?.children || []).map((li) => li.children[0]?.className);
+          })()
+        };
+        // 点击文件条目 → openFile(path)（无 targetLine）
+        const ul = document.getElementById('file-tree').children[0];
+        const fileBtn = ul.children[1].children[0];
+        for (const listener of (fileBtn.listeners.click || [])) listener();
+        return settle().then(() => {
+          const afterEntryClick = {
+            viewFileCalls,
+            highlighted: highlighted(),
+            previewTargetLine: state.preview.targetLine
+          };
+          adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+          const afterAdopt = {
+            treeEpoch: state.treeEpoch,
+            treeRoot: state.treeRoot,
+            treeEntriesLen: state.treeEntries.length,
+            collapsedSize: state.collapsedFolders.size,
+            treeRootClass: treeRootClass()
+          };
+          return {jump, afterJump, afterLoad, afterEntryClick, afterAdopt};
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'treeEntriesLen': 0,
+        'treeRootClass': 'tree-placeholder',  # 跳转不触碰树
+    }
+    assert result['afterLoad'] == {
+        'treeEntriesLen': 2,
+        'treeRootClass': 'tree-list',
+        'buttons': ['tree-entry directory', 'tree-entry file'],
+    }
+    assert result['afterEntryClick'] == {
+        'viewFileCalls': 1,
+        'highlighted': 0,  # 无 targetLine，不产生行高亮
+        'previewTargetLine': None,
+    }
+    assert result['afterAdopt'] == {
+        'treeEpoch': 2,  # loadTree ++ (0→1) + adoptAudit +=1 (1→2)
+        'treeRoot': '',
+        'treeEntriesLen': 0,
+        'collapsedSize': 0,
+        'treeRootClass': 'tree-placeholder',
+    }
