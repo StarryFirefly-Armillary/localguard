@@ -25690,3 +25690,160 @@ def test_ui_jump_audit_header_isolation():
     assert result['afterQueued']['status'] == '排队中'
     assert result['afterQueued']['queueLabel'] == '队列第 3 位'
     assert result['afterQueued']['indicator'] == 'activity-indicator complete'  # queued 非 active 非 failed
+
+
+def test_ui_jump_stat_card_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    stats_start = app_js.index('function renderStats()')
+    stats_end = app_js.index('\n  function ', stats_start + 1)
+    stats_body = app_js[stats_start:stats_end]
+    assert "const list = issues();" in stats_body
+    assert "list.filter((issue) => reviewOf(issue) === 'unreviewed').length" in stats_body
+    assert "$('stat-high').textContent = String(list.filter((issue) => ['high', 'critical'].includes(severity(issue))).length);" in stats_body
+    assert "`对比上次：新增 ${baseline.added.length} · 消失 ${baseline.resolved.length}`" in stats_body
+    assert "state.audit.truncated ? '返回结果已截断' : isActive() ? '持续接收初步发现' : '当前范围内的工具发现'" in stats_body
+    assert "`${list.length - unreviewed} 项已人工标记`" in stats_body
+    audit_start = app_js.index('function renderAudit()')
+    audit_end = app_js.index('\n  function ', audit_start + 1)
+    assert 'renderStats();' in app_js[audit_start:audit_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'renderStats' not in jump_body
+    assert 'stat-total' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.auditReviewHistory = null;
+      state.auditReviewHistoryError = '';
+      state.auditReviewHistoryLoading = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      moduleItems = () => [];
+      renderCoverage = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      updateControls = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      announce = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const snap = () => ({
+        total: document.getElementById('stat-total').textContent,
+        high: document.getElementById('stat-high').textContent,
+        unreviewed: document.getElementById('stat-unreviewed').textContent,
+        note: document.getElementById('stat-total-note').textContent,
+        reviewNote: document.getElementById('stat-review-note').textContent
+      });
+
+      // 初值（renderStats 真实）
+      renderStats();
+      const initial = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      // 标记为 confirmed 后重渲染
+      state.reviews.set(id, 'confirmed');
+      renderStats();
+      const afterReview = snap();
+      // adoptAudit 传入 baseline → renderAudit 内部调 renderStats
+      adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed',
+        issues: [target], baseline: {added: [], resolved: []}});
+      const afterBaseline = snap();
+      return settle().then(() => ({jump, initial, afterJump, afterReview, afterBaseline}));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['initial'] == {
+        'total': '1', 'high': '1', 'unreviewed': '1',
+        'note': '当前范围内的工具发现', 'reviewNote': '0 项已人工标记',
+    }
+    assert result['afterJump'] == result['initial']  # 跳转不重渲染统计卡
+    assert result['afterReview'] == {
+        'total': '1', 'high': '1', 'unreviewed': '0',
+        'note': '当前范围内的工具发现', 'reviewNote': '1 项已人工标记',
+    }
+    assert result['afterBaseline']['note'] == '对比上次：新增 0 · 消失 0'
