@@ -25331,3 +25331,198 @@ def test_ui_jump_tree_pane_toggle_isolation():
     assert result['afterShow'] == result['afterJump']
     assert result['afterLoad'] == {'refreshDisabled': False, 'treeRoot': 'C:/repo'}
     assert result['afterEmptyRoot'] == {'refreshDisabled': True}
+
+def test_ui_jump_review_activity_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    render_start = app_js.index('function renderAuditReviewHistory(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert "const terminal = Boolean(state.audit?.audit_id) && !isActive();" in render_body
+    assert 'panel.hidden = !terminal;' in render_body
+    assert "$('review-activity-status').textContent = reviewActivityStatusText();" in render_body
+    assert "? `${rows.length} 条` : '—';" in render_body
+    assert "$('review-activity-list').replaceChildren(...rows.map((entry) =>" in render_body
+    status_start = app_js.index('function reviewActivityStatusText(')
+    status_end = app_js.index('\n  function ', status_start + 1)
+    status_body = app_js[status_start:status_end]
+    assert "if (!state.auditReviewHistory) return '尚未加载复核动态。';" in status_body
+    assert "return `最近 ${state.auditReviewHistory.length} 条复核记录`;" in status_body
+    assert 'return state.auditReviewHistoryError;' in status_body
+    load_start = app_js.index('async function loadAuditReviewHistory(')
+    load_end = app_js.index('\n  async function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'const seq = ++state.auditReviewHistorySeq;' in load_body
+    assert "if (seq !== state.auditReviewHistorySeq || state.audit?.audit_id !== auditId) return;" in load_body
+    assert "state.auditReviewHistoryError = `复核动态加载失败：${readable(error)}`;" in load_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.auditReviewHistory = null;' in adopt_body
+    assert "state.auditReviewHistoryError = '';" in adopt_body
+    assert 'state.auditReviewHistorySeq += 1;' in adopt_body
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'auditReviewHistory' not in app_js[jump_start:jump_end]
+    assert 'review-activity' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistory = null;
+      state.auditReviewHistorySeq = 0;
+      state.auditReviewHistoryLoading = false;
+      state.auditReviewHistoryError = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      renderCode = () => {};
+      renderPagination = () => {};
+      renderTree = () => {};
+      const issuesList = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        issuesList.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      // request 按调用次数：1=成功(2条，乱序)，2=失败
+      let callCount = 0;
+      request = async (path) => {
+        callCount += 1;
+        if (callCount === 1) return {history: [
+          {time: '2026-01-01', reviewer: 'a', decision: 'confirmed', rule_id: 'r1', path: 'src/a.py', line: '1'},
+          {time: '2026-01-02', reviewer: 'b', decision: 'false_positive', rule_id: 'r2', path: 'src/b.py', line: '2'}
+        ]};
+        throw new ApiError('复核动态服务不可用');
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const snap = () => ({
+        panelHidden: document.getElementById('review-activity').hidden,
+        status: document.getElementById('review-activity-status').textContent,
+        count: document.getElementById('review-activity-count').textContent,
+        listLen: document.getElementById('review-activity-list').children.length
+      });
+
+      renderAuditReviewHistory();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      return loadAuditReviewHistory().then(() => settle()).then(() => {
+        const afterSuccess = snap();
+        const seqAfterSuccess = state.auditReviewHistorySeq;
+        return loadAuditReviewHistory().then(() => settle()).then(() => {
+          const afterFail = snap();
+          adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+          renderAuditReviewHistory();
+          const afterAdopt = snap();
+          return {
+            jump, afterJump, afterSuccess, seqAfterSuccess, afterFail, afterAdopt,
+            historyNullAfterAdopt: state.auditReviewHistory === null,
+            seqAfterAdopt: state.auditReviewHistorySeq
+          };
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'panelHidden': False,  # terminal：有 audit_id 且非活跃
+        'status': '尚未加载复核动态。',
+        'count': '—',
+        'listLen': 0,
+    }
+    assert result['afterSuccess'] == {
+        'panelHidden': False,
+        'status': '最近 2 条复核记录',
+        'count': '2 条',
+        'listLen': 2,
+    }
+    assert '复核动态加载失败' in result['afterFail']['status']
+    assert result['afterFail']['count'] == '—'
+    assert result['afterFail']['listLen'] == 0
+    assert result['historyNullAfterAdopt'] is True
+    assert result['seqAfterAdopt'] > result['seqAfterSuccess']
+    assert result['afterAdopt'] == {
+        'panelHidden': False,
+        'status': '尚未加载复核动态。',
+        'count': '—',
+        'listLen': 0,
+    }
