@@ -25151,3 +25151,183 @@ def test_ui_jump_tree_load_failure_isolation():
     # 事实纠偏：旧在途读取被 epoch 守卫丢弃后，finally 的 epoch 守卫同样不成立，
     # treeBusy 不被清理而残留 True（adoptAudit 也不重置 treeBusy）
     assert result['afterStaleReject']['treeBusy'] is True
+
+def test_ui_jump_tree_pane_toggle_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert "$('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;" in app_js
+    assert "$('refresh-tree').addEventListener('click', loadTree);" in app_js
+    assert "$('toggle-tree').addEventListener('click', () => {" in app_js
+    assert "const hidden = !$('file-tree-pane').hidden;" in app_js
+    assert "document.querySelector('.source-workspace').classList.toggle('tree-hidden', hidden);" in app_js
+    assert "$('toggle-tree').setAttribute('aria-expanded', String(!hidden));" in app_js
+    assert "$('toggle-tree').textContent = hidden ? '显示目录' : '隐藏目录';" in app_js
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'file-tree-pane' not in jump_body
+    assert 'toggle-tree' not in jump_body
+    assert 'tree-hidden' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      const workspace = makeElement('div');
+      workspace.classes = new Set();
+      workspace.classList = {
+        toggle(name, force) {
+          if (force === true) workspace.classes.add(name);
+          else if (force === false) workspace.classes.delete(name);
+          else if (workspace.classes.has(name)) workspace.classes.delete(name);
+          else workspace.classes.add(name);
+        },
+        contains(name) { return workspace.classes.has(name); }
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: (sel) => sel === '.source-workspace' ? workspace : null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      const pane = document.getElementById('file-tree-pane');
+      const toggle = document.getElementById('toggle-tree');
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      // 初始态（启动区不在 run_ui 截断内，手动建立）
+      pane.hidden = false;
+      toggle.setAttribute('aria-expanded', 'true');
+      toggle.textContent = '隐藏目录';
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.treeBusy = false;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      loadReviewHistory = () => {};
+      announce = () => {};
+      alertIn = () => {};
+      renderTree = () => {};
+      renderPagination = () => {};
+      renderCode = () => {};
+      // mock updateControls 只应用 refresh-tree disabled 表达式（源码 296 行）
+      updateControls = () => {
+        document.getElementById('refresh-tree').disabled = !state.ready || !state.treeRoot || state.treeBusy;
+      };
+      tool = async (name) => {
+        if (name === 'list_tree') return {entries: [{path: 'src', name: 'src', type: 'directory', depth: 0}], truncated: false};
+        return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false};
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        const card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const snap = () => ({
+        paneHidden: pane.hidden,
+        treeHidden: workspace.classes.has('tree-hidden'),
+        expanded: toggle.attrs['aria-expanded'] ?? null,
+        label: toggle.textContent
+      });
+      const click = (element) => { for (const listener of (element.listeners.click || [])) listener(); };
+      // 启动区绑定不在 run_ui 截断内，按源码逐字复刻
+      document.getElementById('refresh-tree').addEventListener('click', loadTree);
+      toggle.addEventListener('click', () => {
+        const hidden = !pane.hidden;
+        pane.hidden = hidden;
+        document.querySelector('.source-workspace').classList.toggle('tree-hidden', hidden);
+        toggle.setAttribute('aria-expanded', String(!hidden));
+        toggle.textContent = hidden ? '显示目录' : '隐藏目录';
+      });
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      click(toggle);
+      const afterHide = snap();
+      click(toggle);
+      const afterShow = snap();
+      state.treeRoot = 'C:/repo';
+      return loadTree().then(() => settle()).then(() => {
+        const afterLoad = {
+          refreshDisabled: document.getElementById('refresh-tree').disabled,
+          treeRoot: state.treeRoot
+        };
+        state.treeRoot = '';
+        updateControls();
+        const afterEmptyRoot = {refreshDisabled: document.getElementById('refresh-tree').disabled};
+        return {jump, afterJump, afterHide, afterShow, afterLoad, afterEmptyRoot};
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'paneHidden': False,
+        'treeHidden': False,
+        'expanded': 'true',
+        'label': '隐藏目录',
+    }
+    assert result['afterHide'] == {
+        'paneHidden': True,
+        'treeHidden': True,
+        'expanded': 'false',
+        'label': '显示目录',
+    }
+    assert result['afterShow'] == result['afterJump']
+    assert result['afterLoad'] == {'refreshDisabled': False, 'treeRoot': 'C:/repo'}
+    assert result['afterEmptyRoot'] == {'refreshDisabled': True}
