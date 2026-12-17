@@ -25526,3 +25526,167 @@ def test_ui_jump_review_activity_panel_isolation():
         'count': '—',
         'listLen': 0,
     }
+
+
+def test_ui_jump_audit_header_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    audit_start = app_js.index('function renderAudit()')
+    audit_end = app_js.index('\n  function ', audit_start + 1)
+    audit_body = app_js[audit_start:audit_end]
+    assert "const statusText = queued ? '排队中' : failed ? '未完成' : active ? '执行中' : '已完成';" in audit_body
+    assert "$('audit-status').className = `badge ${failed ? 'warning' : active ? 'cyan' : 'success'}`;" in audit_body
+    assert "$('activity-indicator').className = `activity-indicator ${failed ? 'failed' : active ? 'running' : 'complete'}`;" in audit_body
+    assert "$('audit-id').textContent = `ID ${text(audit.audit_id)}`;" in audit_body
+    assert "const progress = Number.isFinite(audit.progress) ? Math.max(0, Math.min(100, audit.progress)) : 0;" in audit_body
+    assert "$('progress-label').textContent = `${Math.round(progress)}%`;" in audit_body
+    assert "`队列第 ${audit.queue_position} 位`" in audit_body
+    assert 'moduleItems();' in audit_body
+    assert "alertIn('audit-error'" in audit_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'renderAudit();' in app_js[adopt_start:adopt_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'renderAudit' not in jump_body
+    assert 'audit-status' not in jump_body
+    assert 'progress-label' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.auditReviewHistory = null;
+      state.auditReviewHistoryError = '';
+      state.auditReviewHistoryLoading = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', progress: 60, issues: [target]};
+      // renderAudit 的连带调用全部 mock；renderAudit 本身保持真实
+      isActive = () => false;
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      updateControls = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      announce = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const snap = () => ({
+        status: document.getElementById('audit-status').textContent,
+        badge: document.getElementById('audit-status').className,
+        indicator: document.getElementById('activity-indicator').className,
+        auditId: document.getElementById('audit-id').textContent,
+        progressLabel: document.getElementById('progress-label').textContent,
+        progressValue: document.getElementById('audit-progress').value,
+        queueLabel: document.getElementById('queue-label').textContent
+      });
+
+      renderAudit();
+      const initial = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', progress: 100, issues: [target]});
+      const afterCompleted = snap();
+      adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'queued', queue_position: 3, issues: [target]});
+      const afterQueued = snap();
+      return settle().then(() => ({jump, initial, afterJump, afterCompleted, afterQueued}));
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['initial'] == result['afterJump']  # 跳转不重建审查头
+    assert result['afterJump']['status'] == '已完成'
+    assert result['afterCompleted'] == {
+        'status': '已完成',
+        'badge': 'badge success',
+        'indicator': 'activity-indicator complete',
+        'auditId': 'ID audit-new',
+        'progressLabel': '100%',
+        'progressValue': 100,
+        'queueLabel': '结果以实际覆盖范围为限',
+    }
+    assert result['afterQueued']['status'] == '排队中'
+    assert result['afterQueued']['queueLabel'] == '队列第 3 位'
+    assert result['afterQueued']['indicator'] == 'activity-indicator complete'  # queued 非 active 非 failed
