@@ -24622,3 +24622,168 @@ def test_ui_jump_tree_state_isolation():
         'collapsedSize': 0,
         'treeRootClass': 'tree-placeholder',
     }
+
+
+def test_ui_jump_tree_note_active_entry_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    load_start = app_js.index('async function loadTree(')
+    load_end = app_js.index('\n  async function ', load_start + 1)
+    assert "$('tree-note').textContent = data.truncated ? '目录已截断，仅显示部分条目' : '最多展开 4 层目录';" in app_js[load_start:load_end]
+    tree_start = app_js.index('function renderTree(')
+    tree_end = app_js.index('\n  function ', tree_start + 1)
+    assert "state.preview?.path === path ? ' active' : ''" in app_js[tree_start:tree_end]
+    file_start = app_js.index('async function openFile(')
+    file_end = app_js.index('\n  async function ', file_start + 1) if '\n  async function ' in app_js[file_start+1:] else len(app_js)
+    assert 'renderTree();' in app_js[file_start:file_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'tree-note' not in app_js[jump_start:jump_end]
+    assert 'active' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.treeBusy = false;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      loadReviewHistory = () => {};
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      renderPagination = () => {};
+      renderCode = () => {};
+      let truncated = false;
+      tool = async (name) => {
+        if (name === 'list_tree') return {entries: [
+          {path: 'src', name: 'src', type: 'directory', depth: 0},
+          {path: 'src/b.py', name: 'b.py', type: 'file', depth: 1},
+          {path: 'src/other.py', name: 'other.py', type: 'file', depth: 1}
+        ], truncated};
+        return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false};
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      let card = null;
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        card = issueCard(target);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const findByFocusKey = (node, key) => {
+        if (!node || typeof node !== 'object') return null;
+        if (node.dataset?.focusKey === key) return node;
+        for (const child of node.children || []) {
+          const found = findByFocusKey(child, key);
+          if (found) return found;
+        }
+        return null;
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const note = () => document.getElementById('tree-note').textContent;
+      const entryClasses = () => {
+        const ul = document.getElementById('file-tree').children[0];
+        return (ul?.children || []).map((li) => ({path: li.children[0]?.dataset.path, cls: li.children[0]?.className}));
+      };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        cardSelected: String(card.className).split(' ').includes('selected'),
+        note: note(),
+        entries: entryClasses()
+      };
+      state.treeRoot = 'C:/repo';
+      return loadTree().then(() => {
+        const notTruncated = note();
+        truncated = true;
+        return loadTree().then(() => {
+          const isTruncated = note();
+          // 点击定位按钮打开 src/b.py → openFile 成功调 renderTree，active 高亮当前预览路径
+          const btn = findByFocusKey(card, `location:${id}:src/b.py:11:`);
+          for (const listener of (btn.listeners.click || [])) listener();
+          return settle().then(() => ({
+            jump, afterJump, notTruncated, isTruncated,
+            afterOpen: {note: note(), entries: entryClasses(), previewPath: state.preview.path}
+          }));
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {
+        'cardSelected': True,
+        'note': '',
+        'entries': [],  # file-tree 初始占位（无 li）
+    }
+    assert result['notTruncated'] == '最多展开 4 层目录'
+    assert result['isTruncated'] == '目录已截断，仅显示部分条目'
+    assert result['afterOpen']['previewPath'] == 'C:/repo/src/b.py'
+    assert result['afterOpen']['entries'] == [
+        {'path': 'C:/repo/src', 'cls': 'tree-entry directory'},
+        {'path': 'C:/repo/src/b.py', 'cls': 'tree-entry file active'},
+        {'path': 'C:/repo/src/other.py', 'cls': 'tree-entry file'},
+    ]
