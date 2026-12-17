@@ -24787,3 +24787,199 @@ def test_ui_jump_tree_note_active_entry_isolation():
         {'path': 'C:/repo/src/b.py', 'cls': 'tree-entry file active'},
         {'path': 'C:/repo/src/other.py', 'cls': 'tree-entry file'},
     ]
+
+
+def test_ui_jump_tree_collapse_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    tree_start = app_js.index('function renderTree(')
+    tree_end = app_js.index('\n  function ', tree_start + 1)
+    tree_body = app_js[tree_start:tree_end]
+    assert "[...state.collapsedFolders].some((folder) => path.startsWith(`${folder}/`))" in tree_body
+    assert 'const collapsed = state.collapsedFolders.has(path);' in tree_body
+    assert "button.setAttribute('aria-expanded', String(!collapsed));" in tree_body
+    assert 'if (collapsed) state.collapsedFolders.delete(path); else state.collapsedFolders.add(path);' in tree_body
+    assert 'renderTree();' in tree_body
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'state.collapsedFolders.clear();' in app_js[adopt_start:adopt_end]
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    assert 'collapsedFolders' not in app_js[jump_start:jump_end]
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '', title: '',
+        rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false, scrollTop: 0, scrollLeft: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+        style: {setProperty(name, value) { this[name] = value; }},
+        classList: {add() {}, remove() {}, toggle() {}, contains() { return false; }},
+        append(...children) { this.children.push(...children); },
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        closest() { return null; },
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+        scrollIntoView(options) { this.scrollOptions = options; },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      const newTarget = {id: 'c'.repeat(32), title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: []};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.treeEpoch = 0;
+      state.treeBusy = false;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.preview = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      alertIn = () => {};
+      announce = () => {};
+      updateControls = () => {};
+      renderPagination = () => {};
+      renderCode = () => {};
+      tool = async (name) => {
+        if (name === 'list_tree') return {entries: [
+          {path: 'src', name: 'src', type: 'directory', depth: 0},
+          {path: 'src/b.py', name: 'b.py', type: 'file', depth: 1},
+          {path: 'src/other.py', name: 'other.py', type: 'file', depth: 1}
+        ], truncated: false};
+        return {lines: [{line: 11, text: 'x = 1'}], total_lines: 11, truncated: false};
+      };
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      isActive = () => false;
+      const list = document.getElementById('issues-list');
+      const collect = (node, focusables) => {
+        if (node.dataset?.focusKey) focusables.push(node);
+        for (const child of node.children || []) collect(child, focusables);
+      };
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        collect(card, focusables);
+        list.querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+      const treeView = () => {
+        const ul = document.getElementById('file-tree').children[0];
+        return (ul?.children || []).map((li) => ({
+          path: li.children[0]?.dataset.path,
+          expanded: li.children[0]?.attrs['aria-expanded'] ?? null
+        }));
+      };
+      const dirButton = () => {
+        const ul = document.getElementById('file-tree').children[0];
+        return ul.children[0].children[0];
+      };
+      const click = (element) => { for (const listener of (element.listeners.click || [])) listener(); };
+
+      renderIssues();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        collapsedSize: state.collapsedFolders.size,
+        treeView: treeView()
+      };
+      state.treeRoot = 'C:/repo';
+      return loadTree().then(() => {
+        const loaded = {collapsedSize: state.collapsedFolders.size, treeView: treeView()};
+        // 点击 src 目录 → 折叠
+        click(dirButton());
+        const collapsed = {
+          hasSrc: state.collapsedFolders.has('C:/repo/src'),
+          treeView: treeView()
+        };
+        // 再点击 src 目录 → 展开恢复
+        click(dirButton());
+        const expanded = {
+          hasSrc: state.collapsedFolders.has('C:/repo/src'),
+          treeView: treeView()
+        };
+        adoptAudit({audit_id: 'audit-new', root: 'C:/repo', status: 'completed', issues: [newTarget]});
+        const afterAdopt = {
+          collapsedSize: state.collapsedFolders.size,
+          treeView: treeView()
+        };
+        return {jump, afterJump, loaded, collapsed, expanded, afterAdopt};
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'collapsedSize': 0, 'treeView': []}
+    assert result['loaded'] == {
+        'collapsedSize': 0,
+        'treeView': [
+            {'path': 'C:/repo/src', 'expanded': 'true'},
+            {'path': 'C:/repo/src/b.py', 'expanded': None},
+            {'path': 'C:/repo/src/other.py', 'expanded': None},
+        ],
+    }
+    assert result['collapsed'] == {
+        'hasSrc': True,
+        'treeView': [{'path': 'C:/repo/src', 'expanded': 'false'}],  # 2 文件被折叠跳过
+    }
+    assert result['expanded'] == {
+        'hasSrc': False,
+        'treeView': [
+            {'path': 'C:/repo/src', 'expanded': 'true'},
+            {'path': 'C:/repo/src/b.py', 'expanded': None},
+            {'path': 'C:/repo/src/other.py', 'expanded': None},
+        ],
+    }
+    assert result['afterAdopt'] == {
+        'collapsedSize': 0,
+        'treeView': [],  # adoptAudit 重置为占位，树条目清空
+    }
