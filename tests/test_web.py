@@ -26451,3 +26451,225 @@ def test_ui_jump_chat_panel_isolation():
     assert result['afterStale']['children'][0]['cls'] == 'chat-message user'
     assert result['staleReplyBody'] == '正在调用本地助手与工具…'  # 未被「过期响应」覆盖
     assert result['afterStale']['chatBusy'] is False  # finally 复位
+
+
+def test_ui_jump_image_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    clear_start = app_js.index('function clearImage(')
+    clear_end = app_js.index('\n  function ', clear_start + 1)
+    clear_body = app_js[clear_start:clear_end]
+    assert 'if (state.imageBusy) return;' in clear_body
+    assert 'if (state.imageUrl) URL.revokeObjectURL(state.imageUrl);' in clear_body
+    assert 'state.imageFile = null;' in clear_body
+    assert "state.imageUrl = '';" in clear_body
+    assert "$('image-preview').removeAttribute('src');" in clear_body
+    assert "$('image-selection').hidden = true;" in clear_body
+    assert "$('image-result').hidden = true;" in clear_body
+    assert "$('image-result').textContent = '';" in clear_body
+    assert "alertIn('image-alert', '');" in clear_body
+
+    select_start = app_js.index('function selectImage(')
+    select_end = app_js.index('\n  function ', select_start + 1)
+    select_body = app_js[select_start:select_end]
+    assert 'if (!file || state.imageBusy) return;' in select_body
+    assert 'clearImage();' in select_body
+    assert "'image/png', 'image/jpeg', 'image/webp'" in select_body
+    assert '仅支持 PNG、JPEG 或 WebP 图片，不接受 SVG 或其他文件。' in select_body
+    assert 'file.size > 5 * 1024 * 1024 || file.size === 0' in select_body
+    assert '图片须非空且不超过 5 MB。' in select_body
+    assert 'state.imageFile = file;' in select_body
+    assert 'state.imageUrl = URL.createObjectURL(file);' in select_body
+    assert "$('image-preview').src = state.imageUrl;" in select_body
+    assert '`${file.name} · ${(file.size / 1024).toFixed(0)} KB`' in select_body
+    assert "$('image-selection').hidden = false;" in select_body
+
+    analyze_start = app_js.index('async function analyzeImage(')
+    analyze_end = app_js.index('\n  async function ', analyze_start + 1)
+    analyze_body = app_js[analyze_start:analyze_end]
+    assert '!state.ready || !state.imageFile || state.imageBusy || state.chatBusy || state.submitting || isActive()' in analyze_body
+    assert 'state.imageBusy = true;' in analyze_body
+    assert "alertIn('image-alert', '');" in analyze_body
+    assert "$('image-result').hidden = true;" in analyze_body
+    assert 'await readBase64(state.imageFile);' in analyze_body
+    assert "await request('/api/image'" in analyze_body
+    assert 'const explanation = text(result.description);' in analyze_body
+    assert "$('image-result').textContent = explanation || '本地服务未返回图片解释。此辅助通道可能未启用。';" in analyze_body
+    assert "$('image-result').hidden = false;" in analyze_body
+    assert "alertIn('image-alert', readable(error), analyzeImage, '重新解读');" in analyze_body
+    assert 'finally { state.imageBusy = false; updateControls(); }' in analyze_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'imageBusy' not in jump_body
+    assert 'imageFile' not in jump_body
+    assert 'imageUrl' not in jump_body
+    assert 'image-' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, className: '', textContent: '', hidden: false,
+        value: '', dataset: {}, attrs: {}, children: [], listeners: {},
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+        remove() { if (this._parent) this._parent.removeChild(this); },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; if (name === 'src') this.src = ''; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      globalThis.URL = {
+        createObjectURL: () => 'blob:x',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const revoked = [];
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      document.getElementById('image-selection').hidden = true;
+      document.getElementById('image-result').hidden = true;
+      const id = 'c'.repeat(32);
+      const target = {id, title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [],
+        locations: [{path: 'src/c.py', line: '21'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.imageFile = null;
+      state.imageUrl = '';
+      state.audit = {audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      announce = () => {};
+      let lastAlert = '';
+      alertIn = (id, message) => { if (id === 'image-alert') lastAlert = message; };
+      updateControls = () => {};
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      readBase64 = () => Promise.resolve('aGk=');
+      let requestPath = '';
+      request = (path) => { requestPath = path; return Promise.resolve({description: '图中展示了…'}); };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {
+        imageFileIsNull: state.imageFile === null,
+        imageUrl: state.imageUrl,
+        selectionHidden: document.getElementById('image-selection').hidden
+      };
+      selectImage({type: 'image/svg+xml', size: 100});
+      const afterInvalidType = {alert: lastAlert, imageFileIsNull: state.imageFile === null};
+      // 预置旧对象 URL，验证 selectImage 内部 clearImage 释放它
+      state.imageUrl = 'blob:old';
+      selectImage({type: 'image/png', size: 2048, name: 'shot.png'});
+      const afterValid = {
+        imageName: state.imageFile?.name,
+        imageUrl: state.imageUrl,
+        previewSrc: document.getElementById('image-preview').src,
+        label: document.getElementById('image-name').textContent,
+        selectionHidden: document.getElementById('image-selection').hidden
+      };
+      return analyzeImage().then(() => {
+        const afterAnalyze = {
+          requestPath,
+          resultText: document.getElementById('image-result').textContent,
+          resultHidden: document.getElementById('image-result').hidden,
+          imageBusy: state.imageBusy
+        };
+        state.imageBusy = true;
+        clearImage();
+        const afterBusyClear = {
+          imageName: state.imageFile?.name,
+          imageUrl: state.imageUrl,
+          selectionHidden: document.getElementById('image-selection').hidden,
+          imageBusy: state.imageBusy
+        };
+        return {jump, afterJump, afterInvalidType, revoked, afterValid, afterAnalyze, afterBusyClear};
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump']['imageFileIsNull'] is True
+    assert result['afterJump']['imageUrl'] == ''
+    assert result['afterJump']['selectionHidden'] is True
+    assert '仅支持 PNG、JPEG 或 WebP' in result['afterInvalidType']['alert']
+    assert result['afterInvalidType']['imageFileIsNull'] is True
+    assert result['revoked'] == ['blob:old']  # clearImage 释放旧对象 URL
+    assert result['afterValid']['imageName'] == 'shot.png'
+    assert result['afterValid']['imageUrl'] == 'blob:x'
+    assert result['afterValid']['previewSrc'] == 'blob:x'
+    assert result['afterValid']['label'] == 'shot.png · 2 KB'
+    assert result['afterValid']['selectionHidden'] is False
+    assert result['afterAnalyze']['requestPath'] == '/api/image'
+    assert result['afterAnalyze']['resultText'] == '图中展示了…'
+    assert result['afterAnalyze']['resultHidden'] is False
+    assert result['afterAnalyze']['imageBusy'] is False
+    assert result['afterBusyClear']['imageName'] == 'shot.png'  # 在途守卫：状态未清
+    assert result['afterBusyClear']['imageUrl'] == 'blob:x'
+    assert result['afterBusyClear']['selectionHidden'] is False
+    assert result['afterBusyClear']['imageBusy'] is True
