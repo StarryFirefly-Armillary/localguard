@@ -26673,3 +26673,271 @@ def test_ui_jump_image_panel_isolation():
     assert result['afterBusyClear']['imageUrl'] == 'blob:x'
     assert result['afterBusyClear']['selectionHidden'] is False
     assert result['afterBusyClear']['imageBusy'] is True
+
+
+def test_ui_jump_export_controls_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    csv_start = app_js.index('async function exportCsv(')
+    csv_end = app_js.index('\n  async function ', csv_start + 1)
+    csv_body = app_js[csv_start:csv_end]
+    assert '!state.audit?.audit_id || isActive() || state.exportingCsv || !state.ready' in csv_body
+    assert 'state.exportingCsv = true;' in csv_body
+    assert "alertIn('export-alert', '');" in csv_body
+    assert '`/api/audits/${encodeURIComponent(auditId)}/export.csv`, { blob: true }' in csv_body
+    assert "if (!result.blob) throw new ApiError('CSV 导出接口未返回可下载的文件。');" in csv_body
+    assert 'URL.createObjectURL(result.blob);' in csv_body
+    assert 'const safeId = String(auditId).replace(/[^a-zA-Z0-9_-]/g, \'_\').slice(0, 80);' in csv_body
+    assert 'anchor.download = `localguard-${safeId}.csv`;' in csv_body
+    assert 'anchor.click();' in csv_body
+    assert 'anchor.remove();' in csv_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in csv_body
+    assert "alertIn('export-alert', readable(error), exportCsv, '重试 CSV 导出');" in csv_body
+    assert 'finally {\n      state.exportingCsv = false;' in csv_body
+
+    filtered_start = app_js.index('async function exportFilteredCsv(')
+    filtered_end = app_js.index('\n  async function ', filtered_start + 1)
+    filtered_body = app_js[filtered_start:filtered_end]
+    assert 'state.exportingFilteredCsv' in filtered_body
+    assert '!state.visibleIssueIds?.length' in filtered_body
+    assert 'const issueIds = [...state.visibleIssueIds];' in filtered_body
+    assert "method: 'POST', body: { issue_ids: issueIds }, blob: true" in filtered_body
+    assert 'anchor.download = filteredCsvFilename(auditId);' in filtered_body
+    assert "announce('筛选结果 CSV 已交给浏览器下载。');" in filtered_body
+    assert "alertIn('export-alert', readable(error), exportFilteredCsv, '重试筛选结果导出');" in filtered_body
+    assert 'finally {\n      state.exportingFilteredCsv = false;' in filtered_body
+    filename_start = app_js.index('function filteredCsvFilename(')
+    filename_end = app_js.index('\n  function ', filename_start + 1)
+    assert 'localguard-${safe}-filtered.csv' in app_js[filename_start:filename_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'exportCsv' not in jump_body
+    assert 'exportFilteredCsv' not in jump_body
+    assert 'exportingCsv' not in jump_body
+    assert 'exportingFilteredCsv' not in jump_body
+    assert 'export-alert' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+          scrollTop: 0, scrollHeight: 0, clientHeight: 0, rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+          dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          click() { clickedAnchors.push({download: this.download || '', href: this.href || ''}); },
+          querySelector(sel) {
+            const cls = sel.replace('.', '');
+            const walk = (nodes) => {
+              for (const n of nodes) {
+                if (String(n.className).split(' ').includes(cls)) return n;
+                const found = walk(n.children || []);
+                if (found) return found;
+              }
+              return null;
+            };
+            return walk(this.children);
+          },
+          closest() { return null; },
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        el.classList = {
+          add(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.add(name); sync(); },
+          remove(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.delete(name); sync(); },
+          toggle(name, force) {
+            for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+            if (force === true) el.classes.add(name);
+            else if (force === false) el.classes.delete(name);
+            else if (el.classes.has(name)) el.classes.delete(name);
+            else el.classes.add(name);
+            sync();
+          },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      const clickedAnchors = [];
+      const timers = [];
+      const revoked = [];
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      globalThis.URL = {
+        createObjectURL: () => 'blob:csv',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      globalThis.setTimeout = (fn, ms) => { timers.push({fn, ms}); return timers.length; };
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'd'.repeat(32);
+      const target = {id, title: 'Finding d', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.d', evidence: [],
+        locations: [{path: 'src/d.py', line: '31'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.imageFile = null;
+      state.imageUrl = '';
+      state.exportingCsv = false;
+      state.exportingFilteredCsv = false;
+      state.visibleIssueIds = [];
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      announce = () => {};
+      updateControls = () => {};
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      let requestImpl = () => Promise.resolve({blob: 'BLOB'});
+      const calls = [];
+      request = (path, opts) => { calls.push({path, opts}); return requestImpl(path, opts); };
+
+      const out = {};
+      out.jump = jumpToNextUnreviewed();
+      const alertEl = document.getElementById('export-alert');
+      out.afterJump = {exportingCsv: state.exportingCsv,
+        alertChildren: alertEl.children.length, alertText: alertEl.textContent};
+
+      // 守卫：exportingCsv=true 时拒绝
+      state.exportingCsv = true;
+      const beforeGuard = calls.length;
+      return exportCsv().then(() => {
+        out.guard = {callsDelta: calls.length - beforeGuard};
+        state.exportingCsv = false;
+        return exportCsv();
+      }).then(() => {
+        const last = calls[calls.length - 1];
+        out.success = {
+          path: last.path, opts: last.opts,
+          anchor: clickedAnchors[clickedAnchors.length - 1],
+          exportingCsv: state.exportingCsv,
+          timers60: timers.filter((t) => t.ms === 60000).length,
+          bodyClean: document.body.children.length
+        };
+        timers.find((t) => t.ms === 60000).fn();  // 触发 60 秒 revoke 回调
+        out.revokedAfterTimer = revoked.slice();
+        // 筛选结果 CSV
+        state.visibleIssueIds = [id];
+        return exportFilteredCsv();
+      }).then(() => {
+        const last = calls[calls.length - 1];
+        out.filtered = {
+          path: last.path, method: last.opts.method, issueIds: last.opts.body.issue_ids,
+          anchor: clickedAnchors[clickedAnchors.length - 1],
+          exportingFilteredCsv: state.exportingFilteredCsv,
+          timers60: timers.filter((t) => t.ms === 60000).length,
+          expectedDownload: filteredCsvFilename('audit-1')
+        };
+        // 失败：request reject
+        requestImpl = () => Promise.reject(new Error('模拟导出失败'));
+        return exportCsv();
+      }).then(() => {
+        out.failure = {
+          children: alertEl.children.map((c) => ({tag: c.tagName, text: c.textContent})),
+          exportingCsv: state.exportingCsv
+        };
+        return out;
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'exportingCsv': False, 'alertChildren': 0, 'alertText': ''}
+    assert result['guard'] == {'callsDelta': 0}  # 守卫拒绝：无请求
+    assert result['success']['path'] == '/api/audits/audit-1/export.csv'
+    assert result['success']['opts'] == {'blob': True}
+    assert result['success']['anchor']['download'] == 'localguard-audit-1.csv'
+    assert result['success']['anchor']['href'] == 'blob:csv'
+    assert result['success']['exportingCsv'] is False  # finally 复位
+    assert result['success']['timers60'] == 1
+    assert result['success']['bodyClean'] == 0  # 锚点已移除
+    assert result['revokedAfterTimer'] == ['blob:csv']  # 60 秒回调释放 URL
+    assert result['filtered']['path'] == '/api/audits/audit-1/export.csv'
+    assert result['filtered']['method'] == 'POST'
+    assert result['filtered']['issueIds'] == ['d' * 32]
+    assert result['filtered']['anchor']['download'] == result['filtered']['expectedDownload'] == 'localguard-audit-1-filtered.csv'
+    assert result['filtered']['exportingFilteredCsv'] is False
+    assert result['filtered']['timers60'] == 2
+    assert result['failure']['children'] == [
+        {'tag': 'P', 'text': '模拟导出失败'},
+        {'tag': 'BUTTON', 'text': '重试 CSV 导出'}
+    ]
+    assert result['failure']['exportingCsv'] is False
