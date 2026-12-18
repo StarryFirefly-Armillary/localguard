@@ -26193,3 +26193,261 @@ def test_ui_jump_log_panel_isolation():
     assert result['afterAppend']['entries'][0]['time'] not in (None, '', '--:--:--')  # time 已渲染
     assert result['afterDuplicate'] == result['afterAppend']  # id 守卫：重复 id 不增
     assert result['afterAdopt'] == result['initial']  # adoptAudit 调 resetLogs 回占位
+
+
+def test_ui_jump_chat_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    add_start = app_js.index('function addChatMessage(')
+    add_end = app_js.index('\n  function ', add_start + 1)
+    add_body = app_js[add_start:add_end]
+    assert "$('chat-empty')?.remove();" in add_body
+    assert "node('div', `chat-message ${role}${pending ? ' pending' : ''}`)" in add_body
+    assert "role === 'user' ? '你' : '本地助手'" in add_body
+    assert "node('div', 'chat-body', content)" in add_body
+    assert 'while ($(\'chat-log\').children.length > 24)' in add_body
+    tools_start = app_js.index('function appendChatTools(')
+    tools_end = app_js.index('\n  async function ', tools_start + 1)
+    tools_body = app_js[tools_start:tools_end]
+    assert 'if (!Array.isArray(toolCalls) || !toolCalls.length) return;' in tools_body
+    assert 'toolCalls.slice(0, 30).forEach' in tools_body
+    assert "node('span', 'chat-tool mono', label)" in tools_body
+    send_start = app_js.index('async function sendChat(')
+    send_end = app_js.index('\n  function ', send_start + 1)
+    send_body = app_js[send_start:send_end]
+    assert 'if (!state.ready || state.chatBusy || state.submitting || state.imageBusy || isActive()) return;' in send_body
+    assert 'state.chatBusy = true;' in send_body
+    assert 'const epoch = state.chatEpoch;' in send_body
+    assert "await request('/api/chat', { method: 'POST', body: payload, timeout: 120000 })" in send_body
+    assert 'if (epoch !== state.chatEpoch) return;' in send_body
+    assert "reply.querySelector('.chat-body').textContent = message;" in send_body
+    assert 'appendChatTools(reply, result.tool_calls);' in send_body
+    assert 'state.chatBusy = false;' in send_body
+    assert "$('clear-chat').addEventListener('click', () => {" in app_js
+    assert 'state.chatEpoch += 1;' in app_js
+    assert "node('div', 'chat-empty', '对话已清空。已生成的审查报告不受影响。')" in app_js
+    jump_start = app_js.index('function jumpToNextUnreviewed(')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'chatBusy' not in jump_body and 'chatEpoch' not in jump_body and 'chat-log' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+          scrollTop: 0, scrollHeight: 0, clientHeight: 0,
+          rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+          dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          querySelector(sel) {
+            const cls = sel.replace('.', '');
+            const walk = (nodes) => {
+              for (const n of nodes) {
+                if (String(n.className).split(' ').includes(cls)) return n;
+                const found = walk(n.children || []);
+                if (found) return found;
+              }
+              return null;
+            };
+            return walk(this.children);
+          },
+          closest() { return null; },
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        el.classList = {
+          add(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.add(name); sync(); },
+          remove(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.delete(name); sync(); },
+          toggle(name, force) {
+            for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+            if (force === true) el.classes.add(name);
+            else if (force === false) el.classes.delete(name);
+            else if (el.classes.has(name)) el.classes.delete(name);
+            else el.classes.add(name);
+            sync();
+          },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const logEl = document.getElementById('chat-log');
+      const empty = document.getElementById('chat-empty');  // 注册到 elements map，供 $('chat-empty')?.remove() 找到
+      empty.className = 'chat-empty';
+      empty.textContent = '等待你的指示，工具结果将在此解释。';
+      logEl.replaceChildren(empty);
+      const id = 'b'.repeat(32);
+      const target = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      // 复刻 clear-chat 监听器（启动区截断外）
+      document.getElementById('clear-chat').addEventListener('click', () => {
+        if (state.chatBusy) return;
+        state.chatEpoch += 1;
+        state.history = [];
+        const emptyEl = document.getElementById('chat-empty');  // 复用同一 map 元素
+        emptyEl.className = 'chat-empty';
+        emptyEl.textContent = '对话已清空。已生成的审查报告不受影响。';
+        logEl.replaceChildren(emptyEl);
+        announce('对话上下文已清空。');
+      });
+      const fire = (elementId, type) => {
+        for (const listener of (document.getElementById(elementId).listeners[type] || [])) listener();
+      };
+      const snap = () => ({
+        chatBusy: state.chatBusy,
+        chatEpoch: state.chatEpoch,
+        historyLen: state.history.length,
+        children: logEl.children.map((c) => ({cls: c.className, id: c.id, text: c.textContent}))
+      });
+      let requestCount = 0;
+      let pendingResolve;
+      request = (path) => {
+        requestCount += 1;
+        if (requestCount === 1) return Promise.resolve({message: '解释文本',
+          tool_calls: [{name: 'view_file', result: {untrusted_data: '片段'}}]});
+        return new Promise((resolve) => { pendingResolve = resolve; });
+      };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      fire('clear-chat', 'click');
+      const afterClear = snap();
+      // 守卫拒绝：chatBusy=true
+      state.chatBusy = true;
+      const beforeGuard = requestCount;
+      sendChat({message: '被拒绝'});
+      const afterGuard = {requestCount: requestCount - beforeGuard, msgs: logEl.children.length};
+      state.chatBusy = false;
+      // 成功路径
+      return sendChat({message: '我的问题'}).then(() => {
+        const afterSuccess = snap();
+        const assistant = logEl.children[1];
+        // 在途请求：第二次 sendChat 返回 pending promise
+        const p2 = sendChat({message: '旧请求'});
+        const epochBeforeClear = state.chatEpoch;
+        // 事实纠偏：clear-chat 在 chatBusy 时被守卫拒绝，故直接递增 epoch 模拟守卫失效场景
+        state.chatEpoch += 1;
+        pendingResolve({message: '过期响应', tool_calls: []});
+        return p2.then(() => ({
+          jump, afterJump, afterClear, afterGuard, afterSuccess,
+          epochBeforeClear, afterStale: snap(),
+          staleReplyBody: logEl.children[3]?.querySelector('chat-body')?.textContent || '',
+          toolSpans: (() => {
+            const tools = assistant.querySelector('chat-tools');
+            return tools ? tools.children.map((s) => ({cls: s.className, text: s.textContent})) : [];
+          })(),
+          assistantBody: assistant.querySelector('chat-body').textContent
+        }));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump']['chatBusy'] is False
+    assert result['afterJump']['children'][0]['cls'] == 'chat-empty'
+    assert result['afterClear']['chatEpoch'] == result['afterJump']['chatEpoch'] + 1
+    assert result['afterClear']['historyLen'] == 0
+    assert result['afterClear']['children'][0]['text'] == '对话已清空。已生成的审查报告不受影响。'
+    assert result['afterGuard'] == {'requestCount': 0, 'msgs': 1}  # 守卫拒绝：无请求、无新消息
+    assert result['afterSuccess']['chatBusy'] is False
+    assert result['afterSuccess']['historyLen'] == 2
+    assert result['afterSuccess']['children'][0]['cls'] == 'chat-message user', repr(result['afterSuccess']['children'])
+    assert result['afterSuccess']['children'][1]['cls'] == 'chat-message assistant', repr(result['afterSuccess']['children'])
+    assert result['assistantBody'] == '解释文本'
+    assert result['toolSpans'] == [{'cls': 'chat-tool mono', 'text': 'view_file'}]
+    assert result['afterStale']['chatEpoch'] > result['epochBeforeClear']
+    # 旧响应被 epoch 守卫丢弃：pending 助手消息正文不被「过期响应」覆盖
+    assert result['afterStale']['children'][0]['cls'] == 'chat-message user'
+    assert result['staleReplyBody'] == '正在调用本地助手与工具…'  # 未被「过期响应」覆盖
+    assert result['afterStale']['chatBusy'] is False  # finally 复位
