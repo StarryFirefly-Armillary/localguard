@@ -27498,3 +27498,116 @@ def test_ui_jump_selection_controls_isolation():
     assert result['jump'] is True
     assert result['afterJump'] == result['beforeJump']  # 跳转不触碰选择集与全选控件
     assert result['afterAdopt'] == {'ids': [], 'checked': False, 'indeterminate': False, 'count': '0'}
+
+
+def test_ui_jump_queue_progress_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    agg_start = app_js.index('function issueQueueProgress()')
+    agg_end = app_js.index('\n  let ', agg_start + 1)
+    agg_body = app_js[agg_start:agg_end]
+    assert 'unreviewed, total, reviewed,' in agg_body
+    assert 'confirmed: decisions.confirmed, falsePositive: decisions.falsePositive,' in agg_body
+    assert 'percent: total ? Math.round(reviewed * 100 / total) : 0' in agg_body
+
+    render_start = app_js.index('function renderIssueQueueProgress()')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'const progress = issueQueueProgress();' in render_body
+    assert 'const valueText = `待复核 ${progress.unreviewed} / 总数 ${progress.total}，已确认 ${progress.confirmed}，误报 ${progress.falsePositive}`' in render_body
+    assert "(state.unreviewedOnly ? '，仅看待复核' : '')" in render_body
+    assert 'label.textContent = valueText;' in render_body
+    assert 'bar.value = progress.percent;' in render_body
+    assert "bar.setAttribute('role', 'progressbar');" in render_body
+    assert "bar.setAttribute('aria-valuemin', '0');" in render_body
+    assert "bar.setAttribute('aria-valuemax', '100');" in render_body
+    assert "bar.setAttribute('aria-valuenow', String(progress.percent));" in render_body
+    assert "bar.setAttribute('aria-valuetext', valueText);" in render_body
+    assert 'percent.textContent = `${progress.percent}%`;' in render_body
+    assert "const signature = `${state.audit?.audit_id || ''}|${progress.percent}|${state.unreviewedOnly ? '1' : '0'}`;" in render_body
+    assert 'if (signature !== lastIssueQueueProgressAnnouncement) {' in render_body
+    assert 'lastIssueQueueProgressAnnouncement = signature;' in render_body
+    assert 'renderJumpNextUnreviewedButton();' in render_body
+    assert 'renderIssueQueueProgress();' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('issueQueueProgress', 'issue-queue-progress', 'unreviewedOnly',
+                  'lastIssueQueueProgressAnnouncement', 'aria-valuenow'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus() { globalThis.document.activeElement = this; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      state.ready = true;
+      state.unreviewedOnly = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      let progress = {unreviewed: 1, total: 1, confirmed: 0, falsePositive: 0, percent: 0};
+      issueQueueProgress = () => progress;
+      renderJumpNextUnreviewedButton = () => {};
+
+      const label = document.getElementById('issue-queue-progress-label');
+      const bar = document.getElementById('issue-queue-progress');
+      const percent = document.getElementById('issue-queue-progress-percent');
+      const status = document.getElementById('issue-queue-progress-status');
+      const snap = () => ({
+        label: label.textContent,
+        value: bar.value,
+        attrs: {...bar.attrs},
+        percent: percent.textContent,
+        status: status.textContent
+      });
+
+      renderIssueQueueProgress();
+      const initial = snap();
+      // 第二次调用：不同签名，写新文案
+      progress = {unreviewed: 2, total: 5, confirmed: 2, falsePositive: 1, percent: 60};
+      renderIssueQueueProgress();
+      const updated = snap();
+      // 第三次调用：同签名不重复写 status（用哨兵检测）
+      status.textContent = 'SENTINEL';
+      renderIssueQueueProgress();
+      const dedup = {status: status.textContent, percent: percent.textContent};
+      // unreviewedOnly=true：签名变化，label/status 追加文案
+      state.unreviewedOnly = true;
+      renderIssueQueueProgress();
+      const onlyUnreviewed = snap();
+      return {initial, updated, dedup, onlyUnreviewed};
+    ''', real_timers=True)
+    assert result['initial']['label'] == '待复核 1 / 总数 1，已确认 0，误报 0'
+    assert result['initial']['percent'] == '0%'
+    assert result['initial']['value'] == 0
+    assert result['initial']['attrs']['aria-valuenow'] == '0'
+    assert result['initial']['attrs']['role'] == 'progressbar'
+    assert result['initial']['attrs']['aria-valuemin'] == '0'
+    assert result['initial']['attrs']['aria-valuemax'] == '100'
+    assert result['updated']['label'] == '待复核 2 / 总数 5，已确认 2，误报 1'
+    assert result['updated']['percent'] == '60%'
+    assert result['updated']['value'] == 60
+    assert result['updated']['attrs']['aria-valuenow'] == '60'
+    assert result['updated']['attrs']['aria-valuetext'] == result['updated']['label']
+    assert result['updated']['status'] == '复核队列进度：待复核 2 / 总数 5，已确认 2，误报 1'
+    assert result['dedup']['status'] == 'SENTINEL'  # 同签名：status 不被重写
+    assert result['dedup']['percent'] == '60%'
+    assert result['onlyUnreviewed']['label'] == '待复核 2 / 总数 5，已确认 2，误报 1，仅看待复核'
+    assert result['onlyUnreviewed']['status'] == '复核队列进度：待复核 2 / 总数 5，已确认 2，误报 1，仅看待复核'
