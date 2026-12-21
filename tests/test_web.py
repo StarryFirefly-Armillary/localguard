@@ -28264,3 +28264,179 @@ def test_ui_jump_review_history_isolation():
     assert result['afterAdopt']['historySize'] == 0
     assert result['afterAdopt']['loadingSize'] == 0
     assert result['afterAdopt']['box'] == [{'cls': 'muted', 'text': '展开详情后加载复核历史。'}]
+
+
+def test_ui_jump_batch_selection_bar_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    bar_start = app_js.index('function renderBatchSelectionBar()')
+    bar_end = app_js.index('\n  function ', bar_start + 1)
+    bar_body = app_js[bar_start:bar_end]
+    assert 'const count = selectedVisibleIssueIds().length;' in bar_body
+    assert 'if (bar) bar.hidden = count === 0;' in bar_body
+    assert 'if (countLabel) countLabel.textContent = `已选 ${count} 项`;' in bar_body
+    assert 'const ready = state.ready && !isActive() && !state.batchReviewing && count > 0;' in bar_body
+    assert "'batch-confirm-selected', 'batch-false-positive-selected', 'clear-issue-selection'" in bar_body
+    assert 'if (button) button.disabled = !ready;' in bar_body
+
+    selected_start = app_js.index('function batchSelectedReview(')
+    selected_end = app_js.index('\n  function ', selected_start + 1)
+    selected_body = app_js[selected_start:selected_end]
+    assert 'if (!selectedVisibleIssueIds().length) return;' in selected_body
+    assert 'showBatchConfirm(decision);' in selected_body
+
+    clear_start = app_js.index('function clearIssueSelection()')
+    clear_end = app_js.index('\n  function ', clear_start + 1)
+    clear_body = app_js[clear_start:clear_end]
+    assert 'state.selectedIssues.clear();' in clear_body
+    assert 'renderIssues();' in clear_body
+    assert "announce('已取消选择。');" in clear_body
+
+    bulk_start = app_js.index('function updateIssueBulkCopyButton(')
+    bulk_end = app_js.index('\n  async function ', bulk_start + 1)
+    bulk_body = app_js[bulk_start:bulk_end]
+    assert "const button = $('issue-bulk-copy');" in bulk_body
+    assert 'if (button) button.disabled = count === 0;' in bulk_body
+
+    copy_start = app_js.index('async function copyVisibleIssueLocations(')
+    copy_end = app_js.index('\n  function ', copy_start + 1)
+    copy_body = app_js[copy_start:copy_end]
+    assert 'const locations = visibleIssueLocations();' in copy_body
+    assert "setIssueCopyStatus('当前没有可复制的有效定位。', true);" in copy_body
+    assert "await navigator.clipboard.writeText(locations.join('\\n'));" in copy_body
+    assert 'setIssueCopyStatus(`已复制 ${locations.length} 条定位`);' in copy_body
+    assert "setIssueCopyStatus('复制失败，请检查浏览器剪贴板权限。', true);" in copy_body
+    assert 'button.focus({ preventScroll: true });' in copy_body
+
+    assert 'renderBatchSelectionBar();' in app_js
+    assert 'updateIssueBulkCopyButton(items.length);' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('renderBatchSelectionBar', 'batch-selection-bar', 'batchSelectedReview',
+                  'updateIssueBulkCopyButton', 'issue-bulk-copy', 'copyVisibleIssueLocations'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, dataset: {}, attrs: {}, children: [], listeners: {},
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        querySelectorAll: () => []
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.navigator = { clipboard: { writeText: (text) => { copiedText = text; return Promise.resolve(); } } };
+      let copiedText = null;
+      state.ready = true;
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.selectedIssues = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      const id = 'c'.repeat(32);
+      const issue = {id, title: 'Finding c', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.c', evidence: [], locations: [{path: 'src/c.py', line: '21'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      let announcements = [];
+      announce = (msg) => announcements.push(msg);
+      updateControls = () => {};
+      alertIn = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueDisplayItems = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/c.py:21';
+      renderIssues = () => {};
+      let copyStatuses = [];
+      setIssueCopyStatus = (msg, failed) => copyStatuses.push({msg, failed: Boolean(failed)});
+      let confirmDecisions = [];
+      showBatchConfirm = (decision) => { confirmDecisions.push(decision); document.getElementById('batch-confirm-panel').hidden = false; };
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      setIssueCopyStatus = (msg, failed) => copyStatuses.push({msg, failed: Boolean(failed)});
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+        renderBatchSelectionBar();
+        updateIssueBulkCopyButton(state.selectedIssues.size);
+      };
+
+      const bar = document.getElementById('batch-selection-bar');
+      const countLabel = document.getElementById('batch-selection-count');
+      const btnIds = ['batch-confirm-selected', 'batch-false-positive-selected', 'clear-issue-selection'];
+      const btnState = () => btnIds.map((bid) => document.getElementById(bid).disabled);
+      const bulk = document.getElementById('issue-bulk-copy');
+      const snap = () => ({hidden: bar.hidden, count: countLabel.textContent,
+        buttons: btnState(), bulkDisabled: bulk.disabled});
+
+      // 0 选：先把选择条渲染到确定态
+      renderBatchSelectionBar();
+      updateIssueBulkCopyButton(0);
+      const empty = snap();
+      // 跳转不触碰选择条（在 0 选确定态上跳转，前后应一致）
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      // 选中一条
+      state.selectedIssues.add(id);
+      renderBatchSelectionBar();
+      updateIssueBulkCopyButton(1);
+      const selected = snap();
+      // batchSelectedReview
+      showBatchConfirm = (decision) => { confirmDecisions.push(decision); document.getElementById('batch-confirm-panel').hidden = false; };
+      batchSelectedReview('confirmed');
+      const confirmed = {decisions: confirmDecisions.slice(), panelHidden: document.getElementById('batch-confirm-panel').hidden};
+      // clearIssueSelection
+      announcements = [];
+      clearIssueSelection();
+      const cleared = {snap: snap(), announced: announcements.slice()};
+      // copyVisibleIssueLocations 成功（先清空跳转写入的复制状态）
+      copyStatuses = [];
+      const button = makeElement('button');
+      return copyVisibleIssueLocations(button).then(() => {
+        const copied = {statuses: copyStatuses.slice(), copiedText, focused: button.focused};
+        // 无定位分支
+        issueCopyLocationText = () => '';
+        copyStatuses = [];
+        return copyVisibleIssueLocations(button).then(() => ({
+          jump, afterJump, empty, selected, confirmed, cleared, copied,
+          noLocation: {statuses: copyStatuses.slice()}
+        }));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['empty'] == {'hidden': True, 'count': '已选 0 项', 'buttons': [True, True, True], 'bulkDisabled': True}
+    assert result['afterJump'] == result['empty']  # 跳转不改变选择条状态
+    assert result['selected'] == {'hidden': False, 'count': '已选 1 项', 'buttons': [False, False, False], 'bulkDisabled': False}
+    assert result['confirmed']['decisions'] == ['confirmed']
+    assert result['confirmed']['panelHidden'] is False
+    assert result['cleared']['snap'] == {'hidden': True, 'count': '已选 0 项', 'buttons': [True, True, True], 'bulkDisabled': True}
+    assert result['cleared']['announced'] == ['已取消选择。']
+    assert result['copied']['statuses'] == [{'msg': '已复制 1 条定位', 'failed': False}]
+    assert result['copied']['copiedText'] == 'src/c.py:21'
+    assert result['copied']['focused'] is True
+    assert result['noLocation']['statuses'] == [{'msg': '当前没有可复制的有效定位。', 'failed': True}]
