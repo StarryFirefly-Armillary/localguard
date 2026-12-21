@@ -27878,3 +27878,389 @@ def test_ui_jump_severity_filter_badges_isolation():
     assert result['criticalActive'] == {'critical': 'true', 'high': 'false'}
     assert result['afterAdopt']['severity'] == 'all'
     assert result['afterAdopt']['pressed'] == {'critical': 'false', 'high': 'false'}
+
+
+def test_ui_jump_review_summary_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    render_start = app_js.index('function renderReviewSummary()')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'const panel = $(\'review-summary\');' in render_body
+    assert 'panel.hidden = !summary;' in render_body
+    assert 'if (!summary) return;' in render_body
+    assert "$('review-progress').value = percent;" in render_body
+    assert "`${Number(overall.reviewed || 0)}/${Number(overall.total || 0)} · ${percent}%`" in render_body
+    assert "$('review-view-rule').setAttribute('aria-pressed', String(state.reviewView !== 'scanner'));" in render_body
+    assert "$('review-view-scanner').setAttribute('aria-pressed', String(state.reviewView === 'scanner'));" in render_body
+    assert 'state.reviewView === \'scanner\'\n      ? reviewSummaryScannerRows(summary) : reviewSummaryRuleRows(summary)' in render_body
+    assert "node('li', '', reviewSummaryRowText(row))" in render_body
+
+    setview_start = app_js.index('function setReviewView(')
+    setview_end = app_js.index('\n  async function ', setview_start + 1)
+    setview_body = app_js[setview_start:setview_end]
+    assert "if (view !== 'rule' && view !== 'scanner') return;" in setview_body
+    assert 'state.reviewView = view;' in setview_body
+    assert 'renderReviewSummary();' in setview_body
+
+    load_start = app_js.index('async function loadReviewSummary()')
+    load_end = app_js.index('\n  function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'if (!state.ready || !state.audit?.audit_id) return;' in load_body
+    assert 'const seq = ++state.reviewSummarySeq;' in load_body
+    assert '`/api/audits/${encodeURIComponent(auditId)}/review-summary`' in load_body
+    assert 'if (!shouldApplyReviewSummary(auditId, seq)) return;' in load_body
+    assert 'state.reviewSummary = result;' in load_body
+    assert 'state.reviewSummary = null;' in load_body
+
+    should_start = app_js.index('function shouldApplyReviewSummary(')
+    should_end = app_js.index('\n  function ', should_start + 1)
+    assert 'return seq === currentSeq && Boolean(auditId) && auditId === currentAuditId;' in app_js[should_start:should_end]
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.reviewSummary = null;' in adopt_body
+    assert 'state.reviewView = \'rule\';' in adopt_body
+    assert 'state.reviewSummarySeq += 1;' in adopt_body
+    assert 'loadReviewSummary();' in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('reviewSummary', 'review-summary', 'reviewView', 'review-progress', 'review-view-'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, className: '', textContent: '', hidden: false,
+          value: '', dataset: {}, attrs: {}, children: [], listeners: {},
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      state.ready = true;
+      state.reviewSummary = null;
+      state.reviewSummarySeq = 0;
+      state.reviewView = 'rule';
+      state.unreviewedOnly = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const id = 'a'.repeat(32);
+      state.audit.issues = [{id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [], locations: [{path: 'src/a.py', line: '7'}]}];
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.visibleIssueIds = [];
+      state.issueRenderLimit = 50;
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      setIssueCopyStatus = () => {};
+      issueCopyLocationText = () => '';
+      resetJumpSkipCount = () => {};
+      renderIssues = () => {
+        const card = makeElement('article');
+        card.dataset.focusKey = `select:${id}`;
+        document.getElementById('issues-list').querySelectorAll = (sel) =>
+          sel === '[data-focus-key]' ? [card] : [];
+      };
+      renderJumpNextUnreviewedButton = () => {};
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+
+      let requestImpl = () => Promise.resolve({overall: {reviewed: 3, total: 10},
+        by_rule: {r1: {reviewed: 2, total: 5, confirmed: 2, false_positive: 0},
+                  r2: {reviewed: 1, total: 5, confirmed: 1, false_positive: 1}},
+        by_scanner: {s1: {reviewed: 3, total: 10, confirmed: 3, false_positive: 0}}});
+      request = () => requestImpl();
+
+      const panel = document.getElementById('review-summary');
+      panel.hidden = true;  // 真实 UI 初始隐藏
+      document.getElementById('review-progress').value = 0;
+      const rules = document.getElementById('review-summary-rules');
+      const snap = () => ({
+        hidden: panel.hidden,
+        progress: document.getElementById('review-progress').value,
+        label: document.getElementById('review-progress-label').textContent,
+        rulePressed: document.getElementById('review-view-rule').attrs['aria-pressed'] ?? null,
+        scannerPressed: document.getElementById('review-view-scanner').attrs['aria-pressed'] ?? null,
+        rowTexts: rules.children.map((li) => li.textContent)
+      });
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      let success, scanner;
+      return loadReviewSummary().then(() => {
+        success = snap();
+        setReviewView('scanner');
+        scanner = snap();
+        // 失败路径
+        requestImpl = () => Promise.reject(new Error('boom'));
+        return loadReviewSummary();
+      }).then(() => {
+        const failure = {summary: state.reviewSummary, snap: snap()};
+        // 在途请求后 adoptAudit 递增 seq，旧响应应被丢弃
+        // 注意：adoptAudit 内部也会调 loadReviewSummary（970 行），其请求立即返回 null 不干扰
+        let resolveOld;
+        let firstCall = true;
+        requestImpl = () => {
+          if (firstCall) { firstCall = false; return new Promise((resolve) => { resolveOld = resolve; }); }
+          return Promise.resolve(null);
+        };
+        const pending = loadReviewSummary();
+        const seqBefore = state.reviewSummarySeq;
+        adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: []});
+        resolveOld({overall: {reviewed: 9, total: 10}, by_rule: {old: {reviewed: 9, total: 10, confirmed: 9, false_positive: 0}}});
+        return pending.then(() => ({
+          jump, afterJump, success, scanner, failure,
+          stale: {seqBefore, seqAfter: state.reviewSummarySeq, summary: state.reviewSummary, snap: snap()}
+        }));
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'hidden': True, 'progress': 0, 'label': '',
+        'rulePressed': None, 'scannerPressed': None, 'rowTexts': []}
+    assert result['success']['hidden'] is False
+    assert result['success']['progress'] == 30
+    assert result['success']['label'] == '3/10 · 30%'
+    assert result['success']['rulePressed'] == 'true'
+    assert result['success']['scannerPressed'] == 'false'
+    assert result['success']['rowTexts'] == [
+        'r1 · 2/5 · 确认 2 · 误报 0', 'r2 · 1/5 · 确认 1 · 误报 1'
+    ]
+    assert result['scanner']['scannerPressed'] == 'true'
+    assert result['scanner']['rulePressed'] == 'false'
+    assert result['scanner']['rowTexts'] == ['s1 · 3/10 · 确认 3 · 误报 0']
+    assert result['failure']['summary'] is None
+    assert result['failure']['snap']['hidden'] is True
+    # adoptAudit 自身 seq+=1（943）且内部调 loadReviewSummary（970）再 ++seq（616），共 +2
+    assert result['stale']['seqAfter'] == result['stale']['seqBefore'] + 2
+    assert result['stale']['summary'] is None  # 旧响应被 seq 守卫丢弃
+    assert result['stale']['snap']['hidden'] is True
+
+
+def test_ui_jump_review_history_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    load_start = app_js.index('async function loadReviewHistory(')
+    load_end = app_js.index('\n  function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'if (!state.ready || !state.audit?.audit_id || !issueId) return;' in load_body
+    assert 'if (state.reviewHistory.has(issueId) || state.reviewHistoryLoading.has(issueId)) return;' in load_body
+    assert 'state.reviewHistoryLoading.add(issueId);' in load_body
+    assert 'renderIssues();' in load_body
+    assert '`/api/audits/${encodeURIComponent(auditId)}/review-history?issue_id=${encodeURIComponent(issueId)}`' in load_body
+    assert 'state.reviewHistory.set(issueId, Array.isArray(result.history) ? result.history : []);' in load_body
+    assert 'state.reviewHistory.set(issueId, []);' in load_body
+    assert 'state.reviewHistoryLoading.delete(issueId);' in load_body
+
+    line_start = app_js.index('function reviewHistoryLine(')
+    line_end = app_js.index('\n  function ', line_start + 1)
+    assert "value('time')} · ${value('reviewer')} · ${value('decision')} · ${value('rule_id')} · ${value('path')}:${value('line')}" in app_js[line_start:line_end]
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "const historyBox = node('div', 'review-history');" in card_body
+    assert 'state.reviewHistoryLoading.has(id) ? \'正在加载复核历史…\' : \'展开详情后加载复核历史。\'' in card_body
+    assert "node('li', 'muted', '暂无复核历史。')" in card_body
+    assert "node('li', 'mono', reviewHistoryLine(entry))" in card_body
+    assert 'if (details.open) loadReviewHistory(id);' in card_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.reviewHistory.clear();' in adopt_body
+    assert 'state.reviewHistoryLoading.clear();' in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('reviewHistory', 'review-history', 'reviewHistoryLine'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() { globalThis.document.activeElement = this; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'none', label: '未评估', status: 'none'}) } };
+      state.ready = true;
+      const id = 'b'.repeat(32);
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.visibleIssueIds = [id];
+      const issue = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [], locations: [{path: 'src/b.py', line: '11'}]};
+      state.audit.issues = [issue];
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/b.py:11';
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      issueQuickReviewDisabled = () => false;
+      reviewOf = () => 'unreviewed';
+      locationButton = () => makeElement('button');
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetJumpSkipCount = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderStats = () => {};
+      renderIssues = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+
+      // 从真实 issueCard 提取 historyBox 的 historyList 文本
+      const historyListTexts = () => {
+        const card = issueCard(issue);
+        const details = card.children.find((c) => c.className === 'issue-details');
+        const historyBox = details.children.find((c) => c.className === 'review-history');
+        const historyList = historyBox.children.find((c) => c.className === 'review-history-list');
+        return historyList.children.map((li) => ({cls: li.className, text: li.textContent}));
+      };
+
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      renderIssues = () => {
+        const card = issueCard(issue);
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) =>
+          sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {historySize: state.reviewHistory.size, loadingSize: state.reviewHistoryLoading.size};
+
+      // 初始 historyBox（未加载）
+      const initialBox = historyListTexts();
+      // 成功加载
+      let requestCount = 0;
+      request = () => {
+        requestCount += 1;
+        return Promise.resolve({history: [
+          {time: '2026-12-21 10:00', decision: 'confirmed', note: 'ok', reviewer: 'tester',
+           rule_id: 'lg.rule.b', path: 'src/b.py', line: '11'}
+        ]});
+      };
+      return loadReviewHistory(id).then(() => {
+        const loaded = {history: state.reviewHistory.get(id), loading: state.reviewHistoryLoading.has(id),
+          requestCount, box: historyListTexts()};
+        // 重复调用：has 守卫，无新请求
+        return loadReviewHistory(id).then(() => {
+          const repeat = {requestCount, historyLen: state.reviewHistory.get(id).length};
+          // adoptAudit 清空
+          adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: []});
+          const afterAdopt = {historySize: state.reviewHistory.size,
+            loadingSize: state.reviewHistoryLoading.size, box: historyListTexts()};
+          return {jump, afterJump, initialBox, loaded, repeat, afterAdopt};
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'historySize': 0, 'loadingSize': 0}
+    assert result['initialBox'] == [{'cls': 'muted', 'text': '展开详情后加载复核历史。'}]
+    assert result['loaded']['history'][0]['decision'] == 'confirmed'
+    assert result['loaded']['loading'] is False
+    assert result['loaded']['requestCount'] == 1
+    assert result['loaded']['box'][0]['cls'] == 'mono'
+    assert result['loaded']['box'][0]['text'] == '2026-12-21 10:00 · tester · confirmed · lg.rule.b · src/b.py:11'
+    assert result['repeat']['requestCount'] == 1  # has 守卫：无新请求
+    assert result['repeat']['historyLen'] == 1
+    assert result['afterAdopt']['historySize'] == 0
+    assert result['afterAdopt']['loadingSize'] == 0
+    assert result['afterAdopt']['box'] == [{'cls': 'muted', 'text': '展开详情后加载复核历史。'}]
