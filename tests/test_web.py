@@ -27611,3 +27611,270 @@ def test_ui_jump_queue_progress_isolation():
     assert result['dedup']['percent'] == '60%'
     assert result['onlyUnreviewed']['label'] == '待复核 2 / 总数 5，已确认 2，误报 1，仅看待复核'
     assert result['onlyUnreviewed']['status'] == '复核队列进度：待复核 2 / 总数 5，已确认 2，误报 1，仅看待复核'
+
+
+def test_ui_jump_severity_progress_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    agg_start = app_js.index('function issueSeverityReviewProgress()')
+    agg_end = app_js.index('\n  function ', agg_start + 1)
+    agg_body = app_js[agg_start:agg_end]
+    assert 'SEVERITY_ORDER.map((level) => {' in agg_body
+    assert 'all.filter((issue) => severity(issue) === level)' in agg_body
+    assert "items.filter((issue) => reviewOf(issue) !== 'unreviewed').length" in agg_body
+    assert 'severity: level, label: SEVERITIES[level], reviewed, total,' in agg_body
+    assert 'percent: total ? Math.round(reviewed * 100 / total) : 0' in agg_body
+
+    render_start = app_js.index('function renderSeverityReviewProgress()')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert "const root = $('severity-review-progress');" in render_body
+    assert 'root.replaceChildren(...issueSeverityReviewProgress().map((item) => {' in render_body
+    assert "node('div', 'severity-review-progress-row')" in render_body
+    assert "node('span', 'severity-review-progress-label', `${item.label} ${item.reviewed}/${item.total}`)" in render_body
+    assert "node('progress', 'severity-review-progress-bar')" in render_body
+    assert 'bar.max = 100;' in render_body
+    assert 'bar.value = item.percent;' in render_body
+    assert "bar.setAttribute('role', 'progressbar');" in render_body
+    assert "bar.setAttribute('aria-label', `${item.label}复核进度`);" in render_body
+    assert "bar.setAttribute('aria-valuemin', '0');" in render_body
+    assert "bar.setAttribute('aria-valuemax', '100');" in render_body
+    assert "bar.setAttribute('aria-valuenow', String(item.percent));" in render_body
+    assert "bar.setAttribute('aria-valuetext', `${item.label} 已复核 ${item.reviewed} / 总数 ${item.total}，${item.percent}%`);" in render_body
+    assert "node('span', 'severity-review-progress-percent', `${item.percent}%`)" in render_body
+    assert 'row.append(label, bar, percent);' in render_body
+    assert 'renderSeverityReviewProgress();' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('issueSeverityReviewProgress', 'renderSeverityReviewProgress', 'severity-review-progress'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, className: '', textContent: '', hidden: false,
+        value: '', max: 0, dataset: {}, attrs: {}, children: [], listeners: {},
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; }
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      state.ready = true;
+      state.unreviewedOnly = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      let rows = [
+        {severity: 'critical', label: '严重', reviewed: 1, total: 2, percent: 50},
+        {severity: 'high', label: '高危', reviewed: 0, total: 1, percent: 0}
+      ];
+      issueSeverityReviewProgress = () => rows;
+      // adoptAudit 下游依赖
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetJumpSkipCount = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderStats = () => {};
+      renderIssues = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      announce = () => {};
+      updateControls = () => {};
+
+      const root = document.getElementById('severity-review-progress');
+      const snap = () => root.children.map((row) => ({
+        rowCls: row.className,
+        label: row.children[0]?.textContent,
+        barCls: row.children[1]?.className,
+        barMax: row.children[1]?.max,
+        barValue: row.children[1]?.value,
+        barAttrs: {...row.children[1]?.attrs},
+        percent: row.children[2]?.textContent
+      }));
+
+      renderSeverityReviewProgress();
+      const initial = snap();
+      // 改数据（percent 变化）
+      rows = [
+        {severity: 'critical', label: '严重', reviewed: 2, total: 2, percent: 100},
+        {severity: 'medium', label: '中危', reviewed: 1, total: 4, percent: 25}
+      ];
+      renderSeverityReviewProgress();
+      const updated = snap();
+      // adoptAudit 后按新审计数据重建
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: []});
+      rows = [
+        {severity: 'high', label: '高危', reviewed: 3, total: 6, percent: 50}
+      ];
+      renderSeverityReviewProgress();
+      const afterAdopt = snap();
+      return {initial, updated, afterAdopt};
+    ''', real_timers=True)
+    assert len(result['initial']) == 2
+    assert all(r['rowCls'] == 'severity-review-progress-row' for r in result['initial'])
+    first = result['initial'][0]
+    assert first['label'] == '严重 1/2'
+    assert first['barCls'] == 'severity-review-progress-bar'
+    assert first['barMax'] == 100
+    assert first['barValue'] == 50
+    assert first['barAttrs']['role'] == 'progressbar'
+    assert first['barAttrs']['aria-label'] == '严重复核进度'
+    assert first['barAttrs']['aria-valuemin'] == '0'
+    assert first['barAttrs']['aria-valuemax'] == '100'
+    assert first['barAttrs']['aria-valuenow'] == '50'
+    assert first['barAttrs']['aria-valuetext'] == '严重 已复核 1 / 总数 2，50%'
+    assert first['percent'] == '50%'
+    assert result['initial'][1]['label'] == '高危 0/1'
+    assert result['initial'][1]['percent'] == '0%'
+    assert [r['label'] for r in result['updated']] == ['严重 2/2', '中危 1/4']
+    assert result['updated'][0]['barValue'] == 100
+    assert result['updated'][0]['barAttrs']['aria-valuenow'] == '100'
+    assert [r['percent'] for r in result['updated']] == ['100%', '25%']
+    assert len(result['afterAdopt']) == 1
+    assert result['afterAdopt'][0]['label'] == '高危 3/6'
+    assert result['afterAdopt'][0]['percent'] == '50%'
+
+
+def test_ui_jump_severity_filter_badges_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    agg_start = app_js.index('function issueSeverityFilterCounts()')
+    agg_end = app_js.index('\n  function ', agg_start + 1)
+    agg_body = app_js[agg_start:agg_end]
+    assert 'SEVERITY_ORDER.forEach((level) => { counts[level] = 0; });' in agg_body
+    assert 'severityFilterCountIssues().forEach((issue) => {' in agg_body
+    assert 'if (Object.hasOwn(counts, level)) counts[level] += 1;' in agg_body
+
+    buttons_start = app_js.index('function renderSeverityFilterButtons()')
+    buttons_end = app_js.index('\n  function ', buttons_start + 1)
+    buttons_body = app_js[buttons_start:buttons_end]
+    assert "const filterGroup = $('severity-filters');" in buttons_body
+    assert "filterGroup.querySelectorAll('button[data-severity]')" in buttons_body
+    assert "button.setAttribute('aria-pressed', String(button.dataset.severity === state.severity));" in buttons_body
+
+    counts_start = app_js.index('function renderSeverityFilterCounts()')
+    counts_end = app_js.index('\n  function ', counts_start + 1)
+    counts_body = app_js[counts_start:counts_end]
+    assert 'const counts = issueSeverityFilterCounts();' in counts_body
+    assert 'SEVERITY_ORDER.forEach((level) => {' in counts_body
+    assert 'const badge = $(`severity-count-${level}`);' in counts_body
+    assert 'if (badge) badge.textContent = String(counts[level]);' in counts_body
+    assert 'renderSeverityFilterButtons();' in counts_body
+    assert 'renderSeverityFilterCounts();' in app_js
+
+    restore_start = app_js.index('function restoreIssueFilterState(')
+    restore_end = app_js.index('\n  function ', restore_start + 1)
+    assert "state.severity = 'all';" in app_js[restore_start:restore_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('issueSeverityFilterCounts', 'renderSeverityFilterCounts',
+                  'renderSeverityFilterButtons', 'severity-count-', 'aria-pressed', 'severity-filters'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, className: '', textContent: '', hidden: false,
+        value: '', dataset: {}, attrs: {}, children: [], listeners: {},
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelectorAll: () => []
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      state.ready = true;
+      state.severity = 'all';
+      state.unreviewedOnly = false;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      // mock 聚合与筛选样本
+      issueSeverityFilterCounts = () => ({critical: 2, high: 1, medium: 0});
+      severityFilterCountIssues = () => [];
+      // 两个筛选按钮
+      const btnCritical = makeElement('button');
+      btnCritical.dataset.severity = 'critical';
+      const btnHigh = makeElement('button');
+      btnHigh.dataset.severity = 'high';
+      const filters = document.getElementById('severity-filters');
+      filters.querySelectorAll = (sel) => sel === 'button[data-severity]' ? [btnCritical, btnHigh] : [];
+      // adoptAudit 下游依赖
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      setIssueGroupSummaryText = () => {};
+      resetJumpSkipCount = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderStats = () => {};
+      renderIssues = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      announce = () => {};
+      updateControls = () => {};
+
+      const badges = () => ({
+        critical: document.getElementById('severity-count-critical').textContent,
+        high: document.getElementById('severity-count-high').textContent,
+        medium: document.getElementById('severity-count-medium').textContent
+      });
+      const pressed = () => ({
+        critical: btnCritical.attrs['aria-pressed'] ?? null,
+        high: btnHigh.attrs['aria-pressed'] ?? null
+      });
+
+      renderSeverityFilterCounts();
+      const initial = {badges: badges(), pressed: pressed()};
+      state.severity = 'high';
+      renderSeverityFilterButtons();
+      const highActive = pressed();
+      state.severity = 'critical';
+      renderSeverityFilterButtons();
+      const criticalActive = pressed();
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: []});
+      const afterAdopt = {severity: state.severity, pressed: pressed()};
+      return {initial, highActive, criticalActive, afterAdopt};
+    ''', real_timers=True)
+    assert result['initial']['badges'] == {'critical': '2', 'high': '1', 'medium': '0'}
+    assert result['initial']['pressed'] == {'critical': 'false', 'high': 'false'}  # state.severity='all'
+    assert result['highActive'] == {'critical': 'false', 'high': 'true'}
+    assert result['criticalActive'] == {'critical': 'true', 'high': 'false'}
+    assert result['afterAdopt']['severity'] == 'all'
+    assert result['afterAdopt']['pressed'] == {'critical': 'false', 'high': 'false'}
