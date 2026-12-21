@@ -26941,3 +26941,560 @@ def test_ui_jump_export_controls_isolation():
         {'tag': 'BUTTON', 'text': '重试 CSV 导出'}
     ]
     assert result['failure']['exportingCsv'] is False
+
+
+def test_ui_jump_batch_review_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert "const DECISIONS = { confirmed: '已确认', false_positive: '误报', unreviewed: '待复核' };" in app_js
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'state.batchDecision = null;' in app_js[adopt_start:adopt_end]
+    assert "state.batchNote = '';" in app_js[adopt_start:adopt_end]
+
+    show_start = app_js.index('function showBatchConfirm(')
+    show_end = app_js.index('\n  function ', show_start + 1)
+    show_body = app_js[show_start:show_end]
+    assert '!state.ready || !state.audit?.audit_id || isActive() || state.batchReviewing' in show_body
+    assert 'const selectedVisibleIds = selectedVisibleIssueIds();' in show_body
+    assert "announce('请先选择要复核的问题。'); return;" in show_body
+    assert 'state.batchDecision = decision;' in show_body
+    assert "decision === 'confirmed' ? '批量确认' : '批量标记误报'" in show_body
+    assert '`${label}：将对当前可见的已选 ${selectedVisibleIds.length} 条问题执行${DECISIONS[decision]}，只更新人工复核状态，不改变扫描结果。确认继续？`' in show_body
+    assert "$('batch-note').value = state.batchNote;" in show_body
+    assert "$('batch-confirm-panel').hidden = false;" in show_body
+    assert "$('batch-confirm-yes').focus();" in show_body
+
+    hide_start = app_js.index('function hideBatchConfirm(')
+    hide_end = app_js.index('\n  async function ', hide_start + 1)
+    hide_body = app_js[hide_start:hide_end]
+    assert 'state.batchDecision = null;' in hide_body
+    assert "$('batch-confirm-panel').hidden = true;" in hide_body
+
+    execute_start = app_js.index('async function executeBatchReview(')
+    execute_end = app_js.index('\n  // This is a display-layer boundary', execute_start + 1)
+    execute_body = app_js[execute_start:execute_end]
+    assert '!decision || !auditId || !selectedVisibleIds.length || state.batchReviewing' in execute_body
+    assert 'const reviewNote = state.batchNote;' in execute_body
+    assert 'hideBatchConfirm();' in execute_body
+    assert 'state.batchReviewing = true;' in execute_body
+    assert "alertIn('batch-alert', '');" in execute_body
+    assert 'renderIssues();' in execute_body
+    assert '`/api/audits/${encodeURIComponent(auditId)}/reviews/batch`' in execute_body
+    assert "{ method: 'POST', body: { issue_ids: issueIds, decision, review_note: reviewNote } }" in execute_body
+    assert 'if (state.audit?.audit_id !== auditId) return;' in execute_body
+    assert 'const applied = applyBatchReviewResult(result, decision, reviewNote);' in execute_body
+    assert 'alertIn(\'batch-alert\', applied.message);' in execute_body
+    assert 'announce(applied.message);' in execute_body
+    assert 'renderStats();' in execute_body
+    assert 'if (state.ready) pollLogs();' in execute_body
+    assert 'loadReviewSummary();' in execute_body
+    assert 'loadAuditReviewHistory();' in execute_body
+    assert 'loadRecentAudits({ autoResume: false });' in execute_body
+    assert 'alertIn(\'batch-alert\', readable(error));' in execute_body
+    assert 'resetBatchNote();' in execute_body
+    assert 'state.batchReviewing = false;' in execute_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'batchDecision' not in jump_body
+    assert 'batchNote' not in jump_body
+    assert 'batchReviewing' not in jump_body
+    assert 'batch-confirm' not in jump_body
+    assert 'batch-alert' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+          scrollTop: 0, scrollHeight: 0, clientHeight: 0, rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+          dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          querySelector(sel) {
+            const cls = sel.replace('.', '');
+            const walk = (nodes) => {
+              for (const n of nodes) {
+                if (String(n.className).split(' ').includes(cls)) return n;
+                const found = walk(n.children || []);
+                if (found) return found;
+              }
+              return null;
+            };
+            return walk(this.children);
+          },
+          closest() { return null; },
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        el.classList = {
+          add(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.add(name); sync(); },
+          remove(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.delete(name); sync(); },
+          toggle(name, force) {
+            for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+            if (force === true) el.classes.add(name);
+            else if (force === false) el.classes.delete(name);
+            else if (el.classes.has(name)) el.classes.delete(name);
+            else el.classes.add(name);
+            sync();
+          },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      document.getElementById('batch-confirm-panel').hidden = true;
+      const id = 'e'.repeat(32);
+      const target = {id, title: 'Finding e', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.e', evidence: [],
+        locations: [{path: 'src/e.py', line: '41'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.batchDecision = null;
+      state.batchNote = '';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.imageFile = null;
+      state.imageUrl = '';
+      state.exportingCsv = false;
+      state.exportingFilteredCsv = false;
+      state.visibleIssueIds = [];
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target]};
+      isActive = () => false;
+      let announcements = [];
+      announce = (msg) => announcements.push(msg);
+      let alerts = [];
+      alertIn = (id, message, action, label) => alerts.push({id, message, label: label || '', hasAction: Boolean(action)});
+      updateControls = () => {};
+      moduleItems = () => [];
+      renderStats = () => {};
+      renderCoverage = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssues = () => {
+        const card = issueCard(state.audit.issues[0]);
+        const focusables = [];
+        const collect = (node, out) => {
+          if (node.dataset?.focusKey) out.push(node);
+          for (const child of node.children || []) collect(child, out);
+        };
+        collect(card, focusables);
+        document.getElementById('issues-list').querySelectorAll = (selector) => selector === '[data-focus-key]' ? focusables : [];
+      };
+      loadTree = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      restoreIssueFilterState = () => {};
+      setUnreviewedOnly = () => {};
+      resetJumpSkipCount = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      schedulePoll = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      loadReviewHistory = () => {};
+      pollLogs = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      let calls = [];
+      request = (path, opts) => { calls.push({path, opts}); return Promise.resolve({
+        results: [{issue_id: id, ok: true, reviewed_at: '2026-12-21T10:00:00', reviewer: 'tester'}],
+        success_count: 1, failure_count: 0
+      }); };
+
+      const out = {};
+      out.jump = jumpToNextUnreviewed();
+      out.afterJump = {batchDecision: state.batchDecision,
+        panelHidden: document.getElementById('batch-confirm-panel').hidden};
+
+      // 无可选项时 announce 且不开面板
+      announcements = [];
+      showBatchConfirm('confirmed');
+      out.empty = {announcements: announcements.slice(),
+        panelHidden: document.getElementById('batch-confirm-panel').hidden,
+        decision: state.batchDecision};
+
+      // 正常 show：selectedIssues 含可见 id
+      state.visibleIssueIds = [id];
+      state.selectedIssues = new Set([id]);
+      state.batchNote = '复核备注';
+      showBatchConfirm('confirmed');
+      out.show = {
+        decision: state.batchDecision,
+        panelHidden: document.getElementById('batch-confirm-panel').hidden,
+        message: document.getElementById('batch-confirm-message').textContent,
+        noteValue: document.getElementById('batch-note').value,
+        focused: document.activeElement?.id || ''
+      };
+      hideBatchConfirm();
+      out.hide = {decision: state.batchDecision,
+        panelHidden: document.getElementById('batch-confirm-panel').hidden};
+
+      // 再次 show 后执行批量复核
+      showBatchConfirm('confirmed');
+      announcements = [];
+      alerts = [];
+      return executeBatchReview().then(() => {
+        out.execute = {
+          callCount: calls.length,
+          path: calls[0]?.path,
+          opts: calls[0]?.opts,
+          batchReviewing: state.batchReviewing,
+          decision: state.batchDecision,
+          noteValue: document.getElementById('batch-note').value,
+          batchNote: state.batchNote,
+          alerts: alerts.slice(),
+          announcements: announcements.slice(),
+          reviewSet: state.reviews.get(id) || null
+        };
+        // 守卫：batchReviewing=true（补齐 decision/ids 以隔离该守卫）
+        state.batchDecision = 'confirmed';
+        state.selectedIssues = new Set([id]);
+        state.visibleIssueIds = [id];
+        state.batchReviewing = true;
+        const before = calls.length;
+        return executeBatchReview().then(() => {
+          out.guard = {callsDelta: calls.length - before};
+          return out;
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'batchDecision': None, 'panelHidden': True}
+    assert result['empty']['announcements'] == ['请先选择要复核的问题。']
+    assert result['empty']['panelHidden'] is True
+    assert result['empty']['decision'] is None
+    assert result['show']['decision'] == 'confirmed'
+    assert result['show']['panelHidden'] is False
+    assert '批量确认' in result['show']['message']
+    assert '已确认' in result['show']['message']
+    assert '已选 1 条问题' in result['show']['message']
+    assert result['show']['noteValue'] == '复核备注'
+    assert result['show']['focused'] == 'batch-confirm-yes'
+    assert result['hide'] == {'decision': None, 'panelHidden': True}
+    assert result['execute']['callCount'] == 1
+    assert result['execute']['path'] == '/api/audits/audit-1/reviews/batch'
+    assert result['execute']['opts']['method'] == 'POST'
+    assert result['execute']['opts']['body'] == {'issue_ids': ['e' * 32], 'decision': 'confirmed', 'review_note': '复核备注'}
+    assert result['execute']['batchReviewing'] is False  # finally 复位
+    assert result['execute']['decision'] is None  # hideBatchConfirm 先清空
+    assert result['execute']['noteValue'] == ''  # resetBatchNote 清空
+    assert result['execute']['batchNote'] == ''
+    assert result['execute']['alerts'][-1]['message'] == '批量复核完成：成功 1 条。'
+    assert result['execute']['announcements'] == ['批量复核完成：成功 1 条。']
+    assert result['execute']['reviewSet'] == 'confirmed'
+    assert result['guard'] == {'callsDelta': 0}  # 在途守卫：无请求
+
+
+def test_ui_jump_selection_controls_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    render_start = app_js.index('function renderIssues(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'const selectedVisible = state.visibleIssueIds.filter((id) => state.selectedIssues.has(id)).length;' in render_body
+    assert 'selectAll.checked = state.visibleIssueIds.length > 0 && selectedVisible === state.visibleIssueIds.length;' in render_body
+    assert 'selectAll.indeterminate = selectedVisible > 0 && selectedVisible < state.visibleIssueIds.length;' in render_body
+    assert "$('selected-count').textContent = String(selectedVisibleIssueIds().length);" in render_body
+    assert 'renderBatchSelectionBar();' in render_body
+
+    change_start = app_js.index("$('select-all-issues').addEventListener('change'")
+    change_end = app_js.index("$('batch-confirm').addEventListener", change_start)
+    change_body = app_js[change_start:change_end]
+    assert 'if (!state.visibleIssueIds?.length) return;' in change_body
+    assert 'if (event.target.checked) state.selectedIssues.add(id);' in change_body
+    assert 'else state.selectedIssues.delete(id);' in change_body
+    assert 'updateControls();' in change_body
+    assert 'renderIssues();' in change_body
+
+    clear_start = app_js.index('function clearIssueSelection()')
+    clear_end = app_js.index('\n  function ', clear_start + 1)
+    clear_body = app_js[clear_start:clear_end]
+    assert 'state.selectedIssues.clear();' in clear_body
+    assert "announce('已取消选择。');" in clear_body
+
+    assert "$('select-all-issues').disabled = !state.ready || isActive() || state.batchReviewing || !state.visibleIssueIds?.length;" in app_js
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'state.selectedIssues.clear();' in app_js[adopt_start:adopt_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('selectedIssues', 'select-all-issues', 'selected-count', 'visibleIssueIds', 'clearIssueSelection'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+          scrollTop: 0, scrollHeight: 0, clientHeight: 0, rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+          dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          contains(child) { return this.children.includes(child); },
+          querySelector(sel) {
+            const cls = sel.replace('.', '');
+            const walk = (nodes) => {
+              for (const n of nodes) {
+                if (String(n.className).split(' ').includes(cls)) return n;
+                const found = walk(n.children || []);
+                if (found) return found;
+              }
+              return null;
+            };
+            return walk(this.children);
+          },
+          closest() { return null; },
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        el.classList = {
+          add(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.add(name); sync(); },
+          remove(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.delete(name); sync(); },
+          toggle(name, force) {
+            for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+            if (force === true) el.classes.add(name);
+            else if (force === false) el.classes.delete(name);
+            else if (el.classes.has(name)) el.classes.delete(name);
+            else el.classes.add(name);
+            sync();
+          },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const list = document.getElementById('issues-list');
+      list.querySelectorAll = (selector) => selector === '[data-focus-key]'
+        ? list.children.filter((c) => c.dataset && c.dataset.focusKey) : [];
+      const id1 = 'e'.repeat(32);
+      const id2 = 'f'.repeat(32);
+      const target1 = {id: id1, title: 'Finding e', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.e', evidence: [], locations: [{path: 'src/e.py', line: '41'}]};
+      const target2 = {id: id2, title: 'Finding f', severity: 'medium', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.f', evidence: [], locations: [{path: 'src/f.py', line: '52'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.batchDecision = null;
+      state.batchNote = '';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      state.unreviewedOnly = false;
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.imageFile = null;
+      state.imageUrl = '';
+      state.exportingCsv = false;
+      state.exportingFilteredCsv = false;
+      state.visibleIssueIds = [];
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target1, target2]};
+      isActive = () => false;
+      let announcements = [];
+      announce = (msg) => announcements.push(msg);
+      alertIn = () => {};
+      updateControls = () => {};
+      // renderIssues 的下游依赖全部 mock，保留尾部同步逻辑为真实代码
+      populateFindingFilters = () => {};
+      issueDisplayItems = () => state.audit.issues;
+      issuePageSignature = () => 'sig';
+      issueLoadMoreDisabled = () => true;
+      issueGroupMode = () => 'flat';
+      issuePositionLabels = () => new Map();
+      renderIssuePaginationNav = () => {};
+      issueReviewProgress = () => ({reviewed: 0, total: 2, percent: 0});
+      renderSeverityReviewProgress = () => {};
+      renderIssueQueueProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      exportQueueListDisabled = () => true;
+      exportQueueProgressDisabled = () => true;
+      exportSeverityProgressDisabled = () => true;
+      exportReviewNotesDisabled = () => true;
+      updateIssueGroupBulkButtons = () => {};
+      issueSortMode = () => 'severity';
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      saveIssueGroupState = () => {};
+      saveIssueFilterState = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      setIssueCopyStatus = () => {};
+      issueCopyLocationText = () => '';
+      resetJumpSkipCount = () => {};
+      issueCard = (issue) => {
+        const el = makeElement('article');
+        el.dataset.focusKey = `select:${issue.id}`;
+        return el;
+      };
+      // adoptAudit 的下游依赖
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      // 复刻 select-all-issues change 监听器（启动区截断外）
+      document.getElementById('select-all-issues').addEventListener('change', (event) => {
+        if (!state.visibleIssueIds?.length) return;
+        state.visibleIssueIds.forEach((id) => {
+          if (event.target.checked) state.selectedIssues.add(id);
+          else state.selectedIssues.delete(id);
+        });
+        updateControls();
+        renderIssues();
+      });
+      const fire = (elementId, type, event) => {
+        for (const listener of (document.getElementById(elementId).listeners[type] || [])) listener(event);
+      };
+      const selectAll = document.getElementById('select-all-issues');
+      const count = () => document.getElementById('selected-count').textContent;
+      const snapSelection = () => ({ids: [...state.selectedIssues], checked: selectAll.checked,
+        indeterminate: selectAll.indeterminate, count: count()});
+
+      renderIssues();
+      const initial = snapSelection();
+      state.selectedIssues.add(id1);
+      renderIssues();
+      const partial = snapSelection();
+      fire('select-all-issues', 'change', {target: {checked: true}});
+      const selectAllState = snapSelection();
+      clearIssueSelection();
+      const cleared = {ids: [...state.selectedIssues], count: count(), announced: announcements.slice()};
+      // 部分选择态下跳转，选择集与全选控件保持不动
+      state.selectedIssues.add(id1);
+      renderIssues();
+      const beforeJump = snapSelection();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snapSelection();
+      adoptAudit({audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [target1, target2]});
+      renderIssues();
+      const afterAdopt = snapSelection();
+      return {initial, partial, selectAllState, cleared, beforeJump, jump, afterJump, afterAdopt};
+    ''', real_timers=True)
+    assert result['initial'] == {'ids': [], 'checked': False, 'indeterminate': False, 'count': '0'}
+    assert result['partial'] == {'ids': ['e' * 32], 'checked': False, 'indeterminate': True, 'count': '1'}
+    assert result['selectAllState'] == {'ids': ['e' * 32, 'f' * 32], 'checked': True, 'indeterminate': False, 'count': '2'}
+    assert result['cleared']['ids'] == []
+    assert result['cleared']['count'] == '0'
+    assert result['cleared']['announced'] == ['已取消选择。']
+    assert result['beforeJump'] == {'ids': ['e' * 32], 'checked': False, 'indeterminate': True, 'count': '1'}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转不触碰选择集与全选控件
+    assert result['afterAdopt'] == {'ids': [], 'checked': False, 'indeterminate': False, 'count': '0'}
