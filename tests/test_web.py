@@ -28813,3 +28813,262 @@ def test_ui_jump_quick_review_buttons_isolation():
     assert result['afterAdopt']['reviews'] == 0
     assert result['afterAdopt']['pending'] == 0
     assert [b['disabled'] for b in result['afterAdopt']['buttons']] == [False, False]
+
+
+def test_ui_jump_card_class_and_selection_checkbox_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert '`issue-card severity-${level}${state.selectedIssue === id ? \' selected\' : \'\'}${decision === \'false_positive\' ? \' false-positive\' : \'\'}`' in card_body
+    assert "const select = node('input', 'issue-select');" in card_body
+    assert 'select.checked = state.selectedIssues.has(id);' in card_body
+    assert 'select.disabled = !state.ready || state.batchReviewing || !id;' in card_body
+    assert 'select.setAttribute(\'aria-label\', `选择问题：${text(issue.title, id)}`);' in card_body
+    assert 'select.dataset.focusKey = `select:${id}`;' in card_body
+    assert 'if (select.checked) state.selectedIssues.add(id);' in card_body
+    assert 'else state.selectedIssues.delete(id);' in card_body
+    assert "node('button', 'button text-button issue-copy-location', '复制定位')" in card_body
+    assert 'copyLocationButton.disabled = !issueCopyLocationText(issue);' in card_body
+    assert 'copyLocationButton.dataset.focusKey = `copy:${id}`;' in card_body
+    assert 'copyLocationButton.addEventListener(\'click\', () => copyIssueLocation(issue, copyLocationButton));' in card_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'state.selectedIssues.clear();' in app_js[adopt_start:adopt_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('selectedIssues', 'issue-select', 'issue-copy-location', 'copyIssueLocation', 'false-positive'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, indeterminate: false, type: '',
+          scrollTop: 0, scrollHeight: 0, clientHeight: 0, rows: 0, maxLength: 0, htmlFor: '', open: false, focused: false,
+          dataset: {}, attrs: {}, children: [], listeners: {}, options: [], isContentEditable: false,
+          style: {setProperty(name, value) { this[name] = value; }},
+          classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          contains(child) { return this.children.includes(child); },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; globalThis.document.activeElement = this; },
+          scrollIntoView(options) { this.scrollOptions = options; },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        el.classList = {
+          add(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.add(name); sync(); },
+          remove(name) { for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c); el.classes.delete(name); sync(); },
+          toggle(name, force) {
+            for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+            if (force === true) el.classes.add(name);
+            else if (force === false) el.classes.delete(name);
+            else if (el.classes.has(name)) el.classes.delete(name);
+            else el.classes.add(name);
+            sync();
+          },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => {
+          if (!elements[id]) { elements[id] = makeElement(id); elements[id].id = id; }
+          return elements[id];
+        },
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'none', label: '未评估', status: 'none'}) } };
+      globalThis.requestAnimationFrame = (fn) => fn();
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      const list = document.getElementById('issues-list');
+      const collectFocusables = (root, out) => {
+        for (const n of root.children || []) {
+          if (n.dataset && n.dataset.focusKey) out.push(n);
+          collectFocusables(n, out);
+        }
+      };
+      list.querySelectorAll = (selector) => {
+        if (selector === '[data-focus-key]') { const out = []; collectFocusables(list, out); return out; }
+        return [];
+      };
+      const id = 'f'.repeat(32);
+      const issue = {id, title: 'Finding f', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.f', evidence: [], locations: [{path: 'src/f.py', line: '61'}]};
+      const issue2 = {id: '0'.repeat(32), title: 'Finding 0', severity: 'low', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.0', evidence: [], locations: [{path: 'src/zero.py', line: '9'}]};
+      state.ready = true;
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssue = '';
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      state.changedFiles = new Set();
+      state.fileHashes = new Map();
+      state.previewEpoch = 0;
+      state.previewBusy = false;
+      state.preview = null;
+      state.treeEpoch = 0;
+      state.treeRoot = '';
+      state.treeEntries = [];
+      state.collapsedFolders = new Set();
+      state.pollEpoch = 0;
+      state.reviewSummarySeq = 0;
+      state.auditReviewHistorySeq = 0;
+      state.issueSignature = '';
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      state.unreviewedOnly = false;
+      state.history = [];
+      state.chatBusy = false;
+      state.chatEpoch = 0;
+      state.submitting = false;
+      state.imageBusy = false;
+      state.imageFile = null;
+      state.imageUrl = '';
+      state.exportingCsv = false;
+      state.exportingFilteredCsv = false;
+      state.visibleIssueIds = [];
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue, issue2]};
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      // issueCard 下游
+      reviewOf = () => state.reviews.get(id) || 'unreviewed';
+      issueCopyLocationText = () => 'src/f.py:61';
+      copyIssueLocation = () => {};
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      locationButton = () => makeElement('button');
+      // renderIssues 下游（保留尾部同步为真实代码）
+      populateFindingFilters = () => {};
+      issueDisplayItems = () => state.audit.issues;
+      issuePageSignature = () => 'sig';
+      issueLoadMoreDisabled = () => true;
+      issueGroupMode = () => 'flat';
+      issuePositionLabels = () => new Map();
+      renderIssuePaginationNav = () => {};
+      issueReviewProgress = () => ({reviewed: 0, total: 1, percent: 0});
+      renderSeverityReviewProgress = () => {};
+      renderIssueQueueProgress = () => {};
+      renderBatchSelectionBar = () => {};
+      updateIssueBulkCopyButton = () => {};
+      exportQueueListDisabled = () => true;
+      exportQueueProgressDisabled = () => true;
+      exportSeverityProgressDisabled = () => true;
+      exportReviewNotesDisabled = () => true;
+      updateIssueGroupBulkButtons = () => {};
+      issueSortMode = () => 'severity';
+      updateIssueGroupSummary = () => {};
+      renderSeverityFilterCounts = () => {};
+      saveIssueGroupState = () => {};
+      saveIssueFilterState = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const findClass = (cls) => {
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (String(c.className).split(' ').includes(cls)) return c;
+            const f = walk(c); if (f) return f;
+          }
+          return null;
+        };
+        return walk(list);
+      };
+      const cardSnap = () => {
+        const card = findClass('issue-card');
+        const select = findClass('issue-select');
+        const copyBtn = findClass('issue-copy-location');
+        return {cls: card.className, checked: select.checked,
+          selectDisabled: select.disabled, copyDisabled: copyBtn.disabled,
+          copyLabel: copyBtn.attrs['aria-label'], focusKey: select.dataset.focusKey};
+      };
+      const selectAll = document.getElementById('select-all-issues');
+
+      renderIssues();
+      const beforeJump = cardSnap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = cardSnap();
+
+      // 勾选 checkbox：触发真实 change 监听
+      const select = findClass('issue-select');
+      select.checked = true;
+      for (const listener of (select.listeners['change'] || [])) listener();
+      const checked = {selectedIds: [...state.selectedIssues], card: cardSnap(),
+        indeterminate: selectAll.indeterminate, selectAllChecked: selectAll.checked};
+
+      // false_positive 决策：重建卡
+      state.reviews.set(id, 'false_positive');
+      renderIssues();
+      const falsePositive = cardSnap();
+
+      // adoptAudit 复位
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [issue, issue2]});
+      renderIssues();
+      const afterAdopt = {selectedIds: [...state.selectedIssues], card: cardSnap(),
+        indeterminate: selectAll.indeterminate};
+      return {beforeJump, jump, afterJump, checked, falsePositive, afterAdopt};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert 'selected' not in result['beforeJump']['cls'].split(' ')
+    assert 'selected' in result['afterJump']['cls'].split(' ')
+    assert 'issue-card' in result['afterJump']['cls'].split(' ')
+    assert 'severity-high' in result['afterJump']['cls'].split(' ')
+    assert result['afterJump']['checked'] is False
+    assert result['afterJump']['selectDisabled'] is False
+    assert result['afterJump']['copyDisabled'] is False
+    assert result['afterJump']['copyLabel'] == '复制定位：Finding f'
+    assert result['afterJump']['focusKey'] == 'select:' + 'f' * 32
+    assert result['checked']['selectedIds'] == ['f' * 32]
+    assert result['checked']['card']['checked'] is True
+    assert result['checked']['indeterminate'] is True
+    assert result['checked']['selectAllChecked'] is False
+    assert 'false-positive' in result['falsePositive']['cls'].split(' ')
+    assert result['afterAdopt']['selectedIds'] == []
+    assert result['afterAdopt']['card']['checked'] is False
+    assert 'false-positive' not in result['afterAdopt']['card']['cls'].split(' ')
+    assert result['afterAdopt']['indeterminate'] is False
