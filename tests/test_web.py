@@ -28440,3 +28440,376 @@ def test_ui_jump_batch_selection_bar_isolation():
     assert result['copied']['copiedText'] == 'src/c.py:21'
     assert result['copied']['focused'] is True
     assert result['noLocation']['statuses'] == [{'msg': '当前没有可复制的有效定位。', 'failed': True}]
+
+
+def test_ui_jump_review_area_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "const review = node('div', 'review-area');" in card_body
+    assert "const reviewStatus = node('div', 'review-status');" in card_body
+    assert '`复核：${DECISIONS[decision]}`' in card_body
+    assert '`最后复核：${displayReviewMeta(meta.reviewed_at)} · ${displayReviewMeta(meta.reviewer)}`' in card_body
+    assert "issue.needs_human_review ? '需要人工确认' : '人工复核'" in card_body
+    assert "node('div', 'review-actions')" in card_body
+    assert "[['confirmed', '确认问题'], ['false_positive', '标记误报'], ['unreviewed', '待复核']]" in card_body
+    assert "node('button', 'review-button', label)" in card_body
+    assert "button.setAttribute('aria-pressed', String(decision === value));" in card_body
+    assert 'button.dataset.focusKey = `review:${id}:${value}`;' in card_body
+    assert 'button.disabled = !state.ready || !id || state.reviewPending.has(id);' in card_body
+    assert 'button.addEventListener(\'click\', () => reviewIssue(id, value));' in card_body
+    assert "node('div', 'review-note-editor')" in card_body
+    assert "node('p', 'review-note-display', text(savedNote, '无备注'))" in card_body
+    assert "node('textarea', 'review-note-input')" in card_body
+    assert 'noteInput.value = state.noteDrafts.has(id) ? state.noteDrafts.get(id) : savedNote;' in card_body
+    assert 'noteInput.addEventListener(\'input\', () => state.noteDrafts.set(id, noteInput.value));' in card_body
+    assert "noteSave.addEventListener('click', () => reviewIssue(id, decision, noteInput.value));" in card_body
+    assert "node('p', 'review-error', '正在保存复核状态…')" in card_body
+    assert "error.setAttribute('role', 'alert');" in card_body
+
+    issue_start = app_js.index('async function reviewIssue(')
+    issue_end = app_js.index('\n  function ', issue_start + 1)
+    issue_body = app_js[issue_start:issue_end]
+    assert 'if (!state.ready || !state.audit?.audit_id || state.reviewPending.has(issueId)) return;' in issue_body
+    assert 'state.reviewPending.add(issueId);' in issue_body
+    assert 'state.reviewErrors.delete(issueId);' in issue_body
+    assert "await request('/api/review', { method: 'POST', body: {" in issue_body
+    assert 'audit_id: auditId, issue_id: issueId, decision, review_note: reviewNote' in issue_body
+    assert 'state.reviews.set(issueId, decision);' in issue_body
+    assert 'state.reviewNotes.set(issueId, reviewNote);' in issue_body
+    assert 'state.reviewMeta.set(issueId, {' in issue_body
+    assert 'state.reviewPending.delete(issueId);' in issue_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    for token in ('state.reviews.clear();', 'state.reviewNotes.clear();', 'state.reviewMeta.clear();',
+                  'state.reviewPending.clear();', 'state.reviewErrors.clear();'):
+        assert token in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('reviewIssue', 'review-area', 'review-button', 'review-note', 'reviewPending', 'noteDrafts'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, className: '', textContent: '', value: '', title: '',
+          htmlFor: '', rows: 0, maxLength: 0, placeholder: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {},
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) { this.children.splice(i, 1); child._parent = null; } },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() { this.focused = true; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'none', label: '未评估', status: 'none'}) } };
+      state.ready = true;
+      const id = 'd'.repeat(32);
+      const issue = {id, title: 'Finding d', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.d', evidence: [], locations: [{path: 'src/d.py', line: '31'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/d.py:31';
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      issueQuickReviewDisabled = () => false;
+      reviewOf = () => state.reviews.get(id) || 'unreviewed';
+      locationButton = () => makeElement('button');
+      renderIssues = () => {};
+      renderStats = () => {};
+      pollLogs = () => {};
+      loadReviewSummary = () => {};
+      loadAuditReviewHistory = () => {};
+      loadRecentAudits = () => {};
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetJumpSkipCount = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderSeverityFilterCounts = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      setIssueCopyStatus = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+
+      const findClass = (root, cls) => {
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (String(c.className).split(' ').includes(cls)) return c;
+            const f = walk(c); if (f) return f;
+          }
+          return null;
+        };
+        return walk(root);
+      };
+      const areaSnap = () => {
+        const card = issueCard(issue);
+        const area = findClass(card, 'review-area');
+        const actions = findClass(area, 'review-actions');
+        const buttons = actions.children.map((b) => ({text: b.textContent,
+          pressed: b.attrs['aria-pressed'], label: b.attrs['aria-label'], disabled: b.disabled}));
+        const noteInput = findClass(area, 'review-note-input');
+        return {buttons, noteValue: noteInput.value};
+      };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = areaSnap();
+
+      let requestCount = 0;
+      let lastOpts = null;
+      request = (path, opts) => { requestCount += 1; lastOpts = opts; return Promise.resolve({ok: true, reviewed_at: '2026-12-21', reviewer: 'tester'}); };
+      return reviewIssue(id, 'confirmed', '已确认').then(() => {
+        const success = {body: lastOpts.body, reviews: state.reviews.get(id),
+          note: state.reviewNotes.get(id), pending: state.reviewPending.has(id),
+          area: areaSnap()};
+        // 守卫：reviewPending.has(id)
+        state.reviewPending.add(id);
+        const before = requestCount;
+        return reviewIssue(id, 'false_positive', 'x').then(() => {
+          const guard = {requests: requestCount - before};
+          state.reviewPending.delete(id);
+          // 草稿恢复
+          state.noteDrafts.set(id, '草稿');
+          const draft = areaSnap();
+          return {jump, afterJump, success, guard, draft};
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    after = result['afterJump']
+    assert [b['text'] for b in after['buttons']] == ['确认问题', '标记误报', '待复核']
+    assert [b['pressed'] for b in after['buttons']] == ['false', 'false', 'true']
+    assert [b['disabled'] for b in after['buttons']] == [False, False, False]
+    assert after['buttons'][0]['label'] == '确认问题：Finding d'
+    assert after['noteValue'] == ''
+    assert result['success']['body'] == {'audit_id': 'audit-1', 'issue_id': 'd' * 32,
+        'decision': 'confirmed', 'review_note': '已确认'}
+    assert result['success']['reviews'] == 'confirmed'
+    assert result['success']['note'] == '已确认'
+    assert result['success']['pending'] is False
+    assert [b['pressed'] for b in result['success']['area']['buttons']] == ['true', 'false', 'false']
+    assert result['guard'] == {'requests': 0}  # 在途守卫：无请求
+    assert result['draft']['noteValue'] == '草稿'
+
+
+def test_ui_jump_quick_review_buttons_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    disabled_start = app_js.index('function issueQuickReviewDisabled(')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    disabled_body = app_js[disabled_start:disabled_end]
+    assert 'const issueId = text(issue?.id);' in disabled_body
+    assert '!state.ready || !issueId || isActive() || state.batchReviewing' in disabled_body
+    assert 'state.reviewPending.has(issueId) || reviewOf(issue) === decision' in disabled_body
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "const quickReview = node('div', 'issue-quick-review');" in card_body
+    assert "[['confirmed', '确认'], ['false_positive', '误报']]" in card_body
+    assert "node('button', 'button text-button issue-quick-review-button', label)" in card_body
+    assert 'button.disabled = issueQuickReviewDisabled(issue, decision);' in card_body
+    assert 'button.setAttribute(\'aria-label\', `${label}：${text(issue.title, id)}`);' in card_body
+    assert 'button.dataset.focusKey = `quick-review:${id}:${decision}`;' in card_body
+    assert 'button.dataset.decision = decision;' in card_body
+    assert 'button.addEventListener(\'click\', () => reviewIssue(id, decision));' in card_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.reviews.clear();' in adopt_body
+    assert 'state.reviewPending.clear();' in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('issueQuickReviewDisabled', 'issue-quick-review', 'quick-review:', 'reviewIssue'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {},
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() { this.focused = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'none', label: '未评估', status: 'none'}) } };
+      state.ready = true;
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      const id = 'e'.repeat(32);
+      const issue = {id, title: 'Finding e', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.e', evidence: [], locations: [{path: 'src/e.py', line: '41'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      reviewOf = () => state.reviews.get(id) || 'unreviewed';
+      reviewIssue = () => {};
+      issueCopyLocationText = () => 'src/e.py:41';
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      locationButton = () => makeElement('button');
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetJumpSkipCount = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderStats = () => {};
+      renderIssues = () => {};
+      renderSeverityFilterCounts = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      setIssueCopyStatus = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+
+      const findClass = (root, cls) => {
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (String(c.className).split(' ').includes(cls)) return c;
+            const f = walk(c); if (f) return f;
+          }
+          return null;
+        };
+        return walk(root);
+      };
+      const quickSnap = () => {
+        const card = issueCard(issue);
+        const quick = findClass(card, 'issue-quick-review');
+        return quick.children.map((b) => ({text: b.textContent, disabled: b.disabled,
+          label: b.attrs['aria-label'], focusKey: b.dataset.focusKey, decision: b.dataset.decision}));
+      };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = quickSnap();
+      state.reviews.set(id, 'confirmed');
+      const confirmed = quickSnap();
+      state.reviews.clear();
+      state.batchReviewing = true;
+      const batching = quickSnap();
+      state.batchReviewing = false;
+      state.reviewPending.add(id);
+      const pending = quickSnap();
+      state.reviewPending.clear();
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [issue]});
+      const afterAdopt = {reviews: state.reviews.size, pending: state.reviewPending.size, buttons: quickSnap()};
+      return {jump, afterJump, confirmed, batching, pending, afterAdopt};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == [
+        {'text': '确认', 'disabled': False, 'label': '确认：Finding e',
+         'focusKey': 'quick-review:' + 'e' * 32 + ':confirmed', 'decision': 'confirmed'},
+        {'text': '误报', 'disabled': False, 'label': '误报：Finding e',
+         'focusKey': 'quick-review:' + 'e' * 32 + ':false_positive', 'decision': 'false_positive'}
+    ]
+    assert [b['disabled'] for b in result['confirmed']] == [True, False]
+    assert [b['disabled'] for b in result['batching']] == [True, True]
+    assert [b['disabled'] for b in result['pending']] == [True, True]
+    assert result['afterAdopt']['reviews'] == 0
+    assert result['afterAdopt']['pending'] == 0
+    assert [b['disabled'] for b in result['afterAdopt']['buttons']] == [False, False]
