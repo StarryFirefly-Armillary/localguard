@@ -29407,3 +29407,188 @@ def test_ui_jump_issue_details_isolation():
     assert result['toggled']['historyLoads'] == ['b' * 32]
     assert result['afterAdopt']['expanded'] == []
     assert result['afterAdopt']['card']['open'] is False
+
+
+def test_ui_jump_issue_copy_status_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    status_start = app_js.index('function setIssueCopyStatus(')
+    status_end = app_js.index('\n  async function ', status_start + 1)
+    status_body = app_js[status_start:status_end]
+    assert 'status.textContent = message;' in status_body
+    assert "status.classList.toggle('error', failed);" in status_body
+    assert "status.classList.toggle('visually-hidden', visuallyHidden);" in status_body
+    assert 'if (!skipAnnounce) announce(message);' in status_body
+    assert 'if (issueCopyTimer) clearTimeout(issueCopyTimer);' in status_body
+    assert 'if (status.textContent !== message) return;' in status_body
+    assert "status.classList.remove('error');" in status_body
+    assert "status.classList.remove('visually-hidden');" in status_body
+    assert '}, 3000);' in status_body
+
+    copy_start = app_js.index('async function copyIssueLocation(')
+    copy_end = app_js.index('\n  function ', copy_start + 1)
+    copy_body = app_js[copy_start:copy_end]
+    assert 'const location = issueCopyLocationText(issue);' in copy_body
+    assert "setIssueCopyStatus('当前问题没有可复制的有效定位。', true);" in copy_body
+    assert 'await navigator.clipboard.writeText(location);' in copy_body
+    assert 'setIssueCopyStatus(`已复制 ${location}`);' in copy_body
+    assert "setIssueCopyStatus('复制失败，请检查浏览器剪贴板权限。', true);" in copy_body
+    assert 'button.focus({ preventScroll: true });' in copy_body
+
+    assert 'setIssueCopyStatus(`已跳到：${text(issue.title, id)}' in app_js
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'issueCopyTimer' not in app_js[adopt_start:adopt_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'setIssueCopyStatus' in jump_body
+    assert 'navigator' not in jump_body
+    assert 'clipboard' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, classes: new Set(),
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          scrollIntoView() {}
+        };
+        const sync = () => { el.className = [...el.classes].join(' '); };
+        const initClasses = () => {
+          for (const c of String(el.className).split(' ').filter(Boolean)) el.classes.add(c);
+        };
+        el.classList = {
+          toggle(name, force) {
+            initClasses();
+            const next = force === undefined ? !el.classes.has(name) : Boolean(force);
+            if (next) el.classes.add(name); else el.classes.delete(name);
+            sync();
+            return next;
+          },
+          remove(name) { initClasses(); el.classes.delete(name); sync(); },
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const pendingTimers = () => timers.filter((t) => !t.cancelled && t.ms === 3000 && !t.fired);
+      const fireLast = () => { const t = pendingTimers().at(-1); if (t) { t.fired = true; t.fn(); } };
+      let clipboardImpl = (text) => { copiedText = text; return Promise.resolve(); };
+      let copiedText = null;
+      globalThis.navigator = { clipboard: { writeText: (text) => clipboardImpl(text) } };
+      state.ready = true;
+      const id = 'b'.repeat(32);
+      const issue = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '11'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      let announcements = [];
+      announce = (msg) => announcements.push(msg);
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/b.py:11';
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const statusEl = document.getElementById('issue-copy-status');
+      const button = makeElement('button');
+      const snap = () => ({text: statusEl.textContent, cls: statusEl.className,
+        announced: announcements.slice()});
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      announcements = [];
+
+      return copyIssueLocation(issue, button).then(() => {
+        const success = {text: statusEl.textContent, cls: statusEl.className,
+          copiedText, announced: announcements.slice(), focused: button.focused};
+        fireLast();
+        const afterTimer = {text: statusEl.textContent, cls: statusEl.className};
+        // 无定位
+        issueCopyLocationText = () => '';
+        announcements = [];
+        return copyIssueLocation(issue, button).then(() => {
+          const noLocation = snap();
+          issueCopyLocationText = () => 'src/b.py:11';
+          // 失败
+          clipboardImpl = () => Promise.reject(new Error('denied'));
+          return copyIssueLocation(issue, button).then(() => {
+            const failure = snap();
+            // 防过期写入守卫：更新状态后触发旧定时器
+            clipboardImpl = (text) => { copiedText = text; return Promise.resolve(); };
+            return copyIssueLocation(issue, button).then(() => {
+              const first = pendingTimers().at(-1);
+              setIssueCopyStatus('更新的状态');
+              const second = pendingTimers().at(-1);
+              // 手动触发旧定时器（未被 clearTimeout 时也不应清空新状态）
+              first.cancelled = false; first.fired = true; first.fn();
+              const afterStaleTimer = statusEl.textContent;
+              second.fired = true; second.fn();
+              const afterFreshTimer = statusEl.textContent;
+              return {jump, afterJump, success, afterTimer, noLocation, failure,
+                afterStaleTimer, afterFreshTimer};
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert '已跳到：Finding b' in result['afterJump']['text']
+    assert 'error' not in result['afterJump']['cls'].split(' ')
+    assert 'visually-hidden' in result['afterJump']['cls'].split(' ')
+    assert result['afterJump']['announced'] == []  # skipAnnounce=true
+    assert result['success']['text'] == '已复制 src/b.py:11'
+    assert result['success']['copiedText'] == 'src/b.py:11'
+    assert result['success']['announced'] == ['已复制 src/b.py:11']
+    assert result['success']['focused'] is True
+    assert result['afterTimer'] == {'text': '', 'cls': ''}
+    assert result['noLocation']['text'] == '当前问题没有可复制的有效定位。'
+    assert 'error' in result['noLocation']['cls'].split(' ')
+    assert result['failure']['text'] == '复制失败，请检查浏览器剪贴板权限。'
+    assert 'error' in result['failure']['cls'].split(' ')
+    assert result['afterStaleTimer'] == '更新的状态'  # 过期回调未清空
+    assert result['afterFreshTimer'] == ''
