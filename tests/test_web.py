@@ -29072,3 +29072,148 @@ def test_ui_jump_card_class_and_selection_checkbox_isolation():
     assert result['afterAdopt']['card']['checked'] is False
     assert 'false-positive' not in result['afterAdopt']['card']['cls'].split(' ')
     assert result['afterAdopt']['indeterminate'] is False
+
+
+def test_ui_jump_card_topline_badges_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "node('span', `badge severity-${level}`, SEVERITIES[level])" in card_body
+    assert "node('span', 'issue-category', CATEGORIES[issue.category] || text(issue.category, '未分类'))" in card_body
+    assert 'window.TriageStatus.badgeOf(triage)' in card_body
+    assert "`badge triage-${badge.key}${triage.overridden ? ' triage-overridden' : ''}`" in card_body
+    assert "badge.label + (triage.overridden ? ' · 已人工推翻' : '')" in card_body
+    assert "triage.abstain_reason === 'placeholder' ? '模型未返回该条结论（占位），需人工复核' : '模型未返回有效结论，需人工复核'" in card_body
+    assert "node('span', 'badge ai-skipped', '未做 AI 解释')" in card_body
+    assert '超过 AI 解释条数上限：此发现保留完整确定性证据与定位，但没有 AI 文字解说。证据与严重度不受影响。' in card_body
+    assert "node('span', 'badge feedback-badge'," in card_body
+    assert '`历史复核：确认 ${feedback.rule_confirmed} · 误报 ${feedback.rule_false_positive}`' in card_body
+    assert '基于同一规则的过往人工复核，仅供参考，不自动判定' in card_body
+    assert 'typeof issue.confidence === \'number\' && Number.isFinite(issue.confidence)' in card_body
+    assert '`置信度 ${Math.round(Math.max(0, Math.min(1, issue.confidence)) * 100)}%`' in card_body
+
+    assert "const CATEGORIES = { credential_leak: '凭据泄漏', injection: '注入风险', backdoor: '可疑后门', dependency_cve: '依赖漏洞', misconfig: '配置风险', other: '其他风险' };" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('TriageStatus', 'ai-skipped', 'feedback-badge', 'issue-confidence', 'issue-category'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {},
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() { this.focused = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'high', label: '高危', status: 'high'}) } };
+      state.ready = true;
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [], locations: [{path: 'src/a.py', line: '7'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/a.py:7';
+      copyIssueLocation = () => {};
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      locationButton = () => makeElement('button');
+      reviewIssue = () => {};
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const topChildren = () => {
+        const card = issueCard(issue);
+        return card.children[0].children.map((c) => ({cls: c.className, text: c.textContent, title: c.title}));
+      };
+      const findCls = (nodes, cls) => nodes.find((n) => String(n.cls).split(' ').includes(cls)) || null;
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = topChildren();
+      // 缺失 category 回退「未分类」（空字符串/未知字符串均原样显示）
+      const origCategory = issue.category;
+      issue.category = undefined;
+      const fallbackCategory = findCls(topChildren(), 'issue-category');
+      issue.category = origCategory;
+      // triage + overridden
+      issue.triage = {level: 'high', overridden: true, reason: 'x'};
+      const triage = findCls(topChildren(), 'triage-overridden');
+      // ai_explanation skipped_budget
+      issue.ai_explanation = 'skipped_budget';
+      const aiSkipped = findCls(topChildren(), 'ai-skipped');
+      // feedback
+      issue.feedback = {rule_confirmed: 2, rule_false_positive: 1};
+      const feedback = findCls(topChildren(), 'feedback-badge');
+      // confidence
+      issue.confidence = 0.875;
+      const all = topChildren();
+      const confidence = findCls(all, 'issue-confidence');
+      return {jump, afterJump, fallbackCategory, triage, aiSkipped, feedback, confidence};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    after = result['afterJump']
+    sev = next((n for n in after if {'badge', 'severity-high'}.issubset(set(n['cls'].split(' ')))), None)
+    assert sev is not None and sev['text'] == '高危'
+    cat = next((n for n in after if 'issue-category' in n['cls'].split(' ')), None)
+    assert cat is not None and cat['text'] == '其他风险'  # category='other' 在 CATEGORIES 中
+    assert result['fallbackCategory']['text'] == '未分类'  # 未知 category 回退
+    assert result['triage'] is not None
+    assert 'badge' in result['triage']['cls'].split(' ')
+    assert 'triage-high' in result['triage']['cls'].split(' ')
+    assert 'triage-overridden' in result['triage']['cls'].split(' ')
+    assert result['triage']['text'] == '高危 · 已人工推翻'
+    assert result['triage']['title'] == 'x'
+    assert result['aiSkipped']['text'] == '未做 AI 解释'
+    assert '超过 AI 解释条数上限' in result['aiSkipped']['title']
+    assert result['feedback']['text'] == '历史复核：确认 2 · 误报 1'
+    assert result['feedback']['title'] == '基于同一规则的过往人工复核，仅供参考，不自动判定'
+    assert result['confidence']['text'] == '置信度 88%'
