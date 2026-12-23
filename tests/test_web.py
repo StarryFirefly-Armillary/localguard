@@ -29592,3 +29592,222 @@ def test_ui_jump_issue_copy_status_isolation():
     assert 'error' in result['failure']['cls'].split(' ')
     assert result['afterStaleTimer'] == '更新的状态'  # 过期回调未清空
     assert result['afterFreshTimer'] == ''
+
+
+def test_ui_jump_pagination_nav_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert 'const ISSUE_PAGE_SIZE = 50;' in app_js
+    state_start = app_js.index('function issuePaginationState(')
+    state_end = app_js.index('\n  function ', state_start + 1)
+    state_body = app_js[state_start:state_end]
+    assert 'const totalPages = Math.max(1, Math.ceil(total / ISSUE_PAGE_SIZE));' in state_body
+    assert 'Math.max(1, Math.ceil(state.issueRenderLimit / ISSUE_PAGE_SIZE)),' in state_body
+    assert 'total, totalPages, currentPage, hasPagination: total > ISSUE_PAGE_SIZE,' in state_body
+    assert 'prevDisabled: currentPage <= 1, nextDisabled: currentPage >= totalPages' in state_body
+
+    nav_start = app_js.index('function renderIssuePaginationNav(')
+    nav_end = app_js.index('\n  function ', nav_start + 1)
+    nav_body = app_js[nav_start:nav_end]
+    assert 'if (nav) nav.hidden = !page.hasPagination;' in nav_body
+    assert 'label.textContent = `第 ${page.currentPage} / ${page.totalPages} 页 · 每页 ${ISSUE_PAGE_SIZE} 条`;' in nav_body
+    assert 'if (prev) prev.disabled = page.prevDisabled;' in nav_body
+    assert 'if (next) next.disabled = page.nextDisabled;' in nav_body
+
+    goto_start = app_js.index('function goToIssuePage(')
+    goto_end = app_js.index('\n  function ', goto_start + 1)
+    goto_body = app_js[goto_start:goto_end]
+    assert 'if (!page.hasPagination) return false;' in goto_body
+    assert 'state.issueRenderLimit = (page.currentPage - 1) * ISSUE_PAGE_SIZE;' in goto_body
+    assert 'state.issueRenderLimit = Math.min(total, (page.currentPage + 1) * ISSUE_PAGE_SIZE);' in goto_body
+    assert 'renderIssues();' in goto_body
+    assert 'return true;' in goto_body
+
+    more_start = app_js.index('function loadMoreIssues()')
+    more_end = app_js.index('\n  function ', more_start + 1)
+    more_body = app_js[more_start:more_end]
+    assert 'if (issueLoadMoreDisabled()) return;' in more_body
+    assert 'state.issueRenderLimit += ISSUE_PAGE_SIZE;' in more_body
+    assert 'renderIssues();' in more_body
+    load_disabled_start = app_js.index('function issueLoadMoreDisabled(')
+    assert 'return state.issueRenderLimit >= visibleCount;' in app_js[load_disabled_start:more_start]
+
+    render_start = app_js.index('function renderIssues(')
+    render_nav = app_js[render_start:render_start + 4000]
+    assert 'const noMore = issueLoadMoreDisabled(filtered.length);' in render_nav
+    assert "loadMoreButton.textContent = noMore ? '已全部加载' : '加载更多';" in render_nav
+    assert 'renderIssuePaginationNav(filtered.length);' in render_nav
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    assert 'state.issueRenderLimit = ISSUE_PAGE_SIZE;' in adopt_body
+    assert "state.issuePageSignature = '';" in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'state.issueRenderLimit = index + 1;' in jump_body  # 跳转自身的翻页重试
+    for forbidden in ('renderIssuePaginationNav', 'issuePaginationState', 'goToIssuePage',
+                      'loadMoreIssues', 'issueLoadMoreDisabled', 'issuePageSignature', 'issue-page-'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const issueList = Array.from({length: 120}, (_, i) => ({
+        id: String(i).padStart(32, '0'), title: 'Finding ' + i, severity: 'low',
+        review_status: 'unreviewed', category: 'other', rule_id: 'lg.rule',
+        evidence: [], locations: []
+      }));
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchDecision = null;
+      state.batchNote = '';
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.issueRenderLimit = 50;
+      state.issuePageSignature = '';
+      state.selectedIssue = '';
+      state.issueGroupMode = 'flat';
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      let renderCalls = 0;
+      renderIssues = () => {
+        renderCalls += 1;
+        const select = {dataset: {focusKey: 'select:' + issueList[0].id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const nav = document.getElementById('issue-pagination-nav');
+      const label = document.getElementById('issue-page-label');
+      const prev = document.getElementById('issue-page-prev');
+      const next = document.getElementById('issue-page-next');
+      const snap = () => ({
+        hidden: nav.hidden, label: label.textContent,
+        prev: prev.disabled, next: next.disabled,
+        limit: state.issueRenderLimit, state: issuePaginationState(120)
+      });
+
+      renderIssuePaginationNav(120);
+      const initial = snap();
+      const loadDisabledAtStart = issueLoadMoreDisabled(120);
+
+      // 跳转只写状态区，不改分页（focus 成功，未触发翻页重试）
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+      const rendersAfterJump = renderCalls;
+
+      const wentNext = goToIssuePage('next', 120);
+      renderIssuePaginationNav(120);
+      const afterNext = snap();
+      const rendersAfterGoto = renderCalls - rendersAfterJump;
+
+      const wentPrev = goToIssuePage('prev', 120);
+      renderIssuePaginationNav(120);
+      const afterPrev = snap();
+
+      // 从 limit=100 连续两次 loadMore：先 150（越过 total 120），再被守卫拦住
+      goToIssuePage('next', 120);
+      const beforeLoad = state.issueRenderLimit;
+      loadMoreIssues();
+      const afterFirstLoad = state.issueRenderLimit;
+      loadMoreIssues();
+      const afterSecondLoad = state.issueRenderLimit;
+      const loadDisabledAtEnd = issueLoadMoreDisabled(120);
+
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: []});
+      const afterAdoptLimit = state.issueRenderLimit;
+      const afterAdoptSignature = state.issuePageSignature;
+      renderIssuePaginationNav(0);
+      const afterAdoptNav = {hidden: nav.hidden, label: label.textContent,
+        prev: prev.disabled, next: next.disabled, state: issuePaginationState(0)};
+      const noPagesGoto = goToIssuePage('next', 0);
+
+      return {initial, loadDisabledAtStart, jump, afterJump, rendersAfterJump,
+        wentNext, afterNext, rendersAfterGoto, wentPrev, afterPrev,
+        beforeLoad, afterFirstLoad, afterSecondLoad, loadDisabledAtEnd,
+        afterAdoptLimit, afterAdoptSignature, afterAdoptNav, noPagesGoto};
+    ''', real_timers=True)
+    assert result['initial'] == {
+        'hidden': False, 'label': '第 1 / 3 页 · 每页 50 条',
+        'prev': True, 'next': False, 'limit': 50,
+        'state': {'total': 120, 'totalPages': 3, 'currentPage': 1,
+                  'hasPagination': True, 'prevDisabled': True, 'nextDisabled': False}
+    }
+    assert result['loadDisabledAtStart'] is False
+    assert result['jump'] is True
+    assert result['afterJump'] == result['initial']  # 跳转前后分页状态完全一致
+    assert result['rendersAfterJump'] == 1  # 仅跳转自身的 renderIssues()
+    assert result['wentNext'] is True
+    assert result['rendersAfterGoto'] == 1
+    assert result['afterNext'] == {
+        'hidden': False, 'label': '第 2 / 3 页 · 每页 50 条',
+        'prev': False, 'next': False, 'limit': 100,
+        'state': {'total': 120, 'totalPages': 3, 'currentPage': 2,
+                  'hasPagination': True, 'prevDisabled': False, 'nextDisabled': False}
+    }
+    assert result['wentPrev'] is True
+    assert result['afterPrev'] == result['initial']
+    assert result['beforeLoad'] == 100
+    assert result['afterFirstLoad'] == 150
+    assert result['afterSecondLoad'] == 150  # 守卫：issueRenderLimit >= visibleCount
+    assert result['loadDisabledAtEnd'] is True
+    assert result['afterAdoptLimit'] == 50
+    assert result['afterAdoptSignature'] == ''
+    assert result['afterAdoptNav'] == {
+        'hidden': True, 'label': '第 1 / 1 页 · 每页 50 条',
+        'prev': True, 'next': True,
+        'state': {'total': 0, 'totalPages': 1, 'currentPage': 1,
+                  'hasPagination': False, 'prevDisabled': True, 'nextDisabled': True}
+    }
+    assert result['noPagesGoto'] is False
