@@ -29217,3 +29217,193 @@ def test_ui_jump_card_topline_badges_isolation():
     assert result['feedback']['text'] == '历史复核：确认 2 · 误报 1'
     assert result['feedback']['title'] == '基于同一规则的过往人工复核，仅供参考，不自动判定'
     assert result['confidence']['text'] == '置信度 88%'
+
+
+def test_ui_jump_issue_details_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    card_start = app_js.index('function issueCard(')
+    card_end = app_js.index('\n  function ', card_start + 1)
+    card_body = app_js[card_start:card_end]
+    assert "if (issue.stale || locations.some(isStale)) card.append(node('p', 'stale-note', '定位已过期：文件内容可能已变化，请重新审查后确认。'));" in card_body
+    assert "if (issue.explanation) card.append(node('p', 'issue-explanation', text(issue.explanation)));" in card_body
+    assert "else if (issue.ai_explanation === 'skipped_budget') card.append(node('p', 'issue-explanation muted', '未做 AI 文字解释（超出条数上限）。下方证据链与精确定位完整，可据此人工判断。'));" in card_body
+    assert "const details = node('details', 'issue-details');" in card_body
+    assert 'details.open = state.expandedIssues.has(id);' in card_body
+    assert '`证据来源与修复建议 · ${evidence.length} 条证据`' in card_body
+    assert 'if (details.open) { state.expandedIssues.add(id); loadReviewHistory(id); }' in card_body
+    assert 'else state.expandedIssues.delete(id);' in card_body
+    assert "node('ul', 'evidence-list')" in card_body
+    assert "node('strong', 'evidence-tool', text(entry.tool, '审查工具'))" in card_body
+    assert "JSON.stringify(entry.raw_ref).slice(0, 6000)" in card_body
+    assert '`工具读取范围：${entry.range.map((value) => text(value)).join(\' – \')} 行`' in card_body
+    assert '`查看对应证据 · ${text(location.path)}:${text(location.line)}`' in card_body
+    assert '`定位快照 · ${text(location.snippet_hash)}`' in card_body
+    assert "node('p', 'issue-remediation', text(issue.remediation, '暂无修复建议，请结合原始证据人工判断。'))" in card_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'state.expandedIssues.clear();' in app_js[adopt_start:adopt_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for token in ('expandedIssues', 'issue-details', 'stale-note', 'explanation',
+                  'evidence-list', 'remediation', 'loadReviewHistory'):
+        assert token not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {},
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          classList: { add(){}, remove(){}, toggle(){}, contains(){ return false; } },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus() { this.focused = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      globalThis.window = { TriageStatus: { badgeOf: () => ({key: 'none', label: '未评估', status: 'none'}) } };
+      state.ready = true;
+      const id = 'b'.repeat(32);
+      const issue = {id, title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [
+          {tool: 'semgrep', raw_ref: {a: 1}, range: [10, 20], path: 'src/b.py'}
+        ], locations: [{path: 'src/b.py', line: '11', snippet_hash: 'sha256:abc'}]};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.reviewNotes = new Map();
+      state.reviewMeta = new Map();
+      state.reviewHistory = new Map();
+      state.reviewHistoryLoading = new Set();
+      state.noteDrafts = new Map();
+      state.expandedIssues = new Set();
+      state.selectedIssues = new Set();
+      state.selectedIssue = '';
+      state.reviewPending = new Set();
+      state.reviewErrors = new Map();
+      state.batchReviewing = false;
+      state.unreviewedOnly = false;
+      state.visibleIssueIds = [id];
+      isActive = () => false;
+      announce = () => {};
+      alertIn = () => {};
+      updateControls = () => {};
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      issueCopyLocationText = () => 'src/b.py:11';
+      copyIssueLocation = () => {};
+      locationsOf = () => issue.locations;
+      isStale = () => false;
+      locationButton = (loc, iid, label) => {
+        const b = makeElement('button');
+        b.textContent = label || `${loc.path}:${loc.line}`;
+        return b;
+      };
+      let historyLoads = [];
+      loadReviewHistory = (iid) => historyLoads.push(iid);
+      reviewIssue = () => {};
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      // 跳转依赖
+      document.getElementById('jump-form').querySelector = () => makeElement('button');
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      // adoptAudit 下游
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      renderIssueQueueProgress = () => {};
+      renderStats = () => {};
+      renderSeverityFilterCounts = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const findCls = (root, cls) => {
+        const walk = (n) => {
+          for (const c of n.children || []) {
+            if (String(c.className).split(' ').includes(cls)) return c;
+            const f = walk(c); if (f) return f;
+          }
+          return null;
+        };
+        return walk(root);
+      };
+      const snap = () => {
+        const card = issueCard(issue);
+        const details = findCls(card, 'issue-details');
+        const stale = findCls(card, 'stale-note');
+        const explanation = findCls(card, 'issue-explanation');
+        const summary = details.children.find((c) => c.tagName === 'SUMMARY');
+        const remediation = findCls(details, 'issue-remediation');
+        return {open: details.open, summary: summary.textContent,
+          stale: stale ? stale.textContent : null,
+          explanation: explanation ? explanation.textContent : null,
+          explanationCls: explanation ? explanation.className : null,
+          remediation: remediation.textContent,
+          detailsListeners: Object.keys(details.listeners)};
+      };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {expanded: [...state.expandedIssues], card: snap()};
+      issue.stale = true;
+      const stale = snap();
+      issue.stale = false;
+      issue.explanation = 'AI 解释文本';
+      const explained = snap();
+      delete issue.explanation;
+      issue.ai_explanation = 'skipped_budget';
+      const skipped = snap();
+      delete issue.ai_explanation;
+      // 触发 details.toggle 打开
+      const card = issueCard(issue);
+      const details = findCls(card, 'issue-details');
+      details.open = true;
+      for (const listener of (details.listeners['toggle'] || [])) listener();
+      const toggled = {expanded: [...state.expandedIssues], historyLoads: historyLoads.slice()};
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [issue]});
+      const afterAdopt = {expanded: [...state.expandedIssues], card: snap()};
+      return {jump, afterJump, stale, explained, skipped, toggled, afterAdopt};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump']['expanded'] == []
+    assert result['afterJump']['card']['open'] is False
+    assert result['afterJump']['card']['stale'] is None
+    assert result['afterJump']['card']['summary'] == '证据来源与修复建议 · 1 条证据'
+    assert result['afterJump']['card']['remediation'] == '暂无修复建议，请结合原始证据人工判断。'
+    assert result['stale']['stale'] == '定位已过期：文件内容可能已变化，请重新审查后确认。'
+    assert result['explained']['explanation'] == 'AI 解释文本'
+    assert result['explained']['explanationCls'] == 'issue-explanation'
+    assert result['skipped']['explanation'] == '未做 AI 文字解释（超出条数上限）。下方证据链与精确定位完整，可据此人工判断。'
+    assert result['skipped']['explanationCls'] == 'issue-explanation muted'
+    assert result['toggled']['expanded'] == ['b' * 32]
+    assert result['toggled']['historyLoads'] == ['b' * 32]
+    assert result['afterAdopt']['expanded'] == []
+    assert result['afterAdopt']['card']['open'] is False
