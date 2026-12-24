@@ -30269,3 +30269,419 @@ def test_ui_jump_issue_filters_isolation():
     assert result['afterAdopt']['inputs'] == {fid: '' for fid in ('review-filter', 'triage-filter', 'rule-filter', 'scanner-filter')}
     assert result['afterAdopt']['search'] == ''
     assert result['afterAdopt']['sort'] == 'risk'
+
+
+def test_ui_jump_group_collapse_controls_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    badge_start = app_js.index('function issueCollapsedGroupBadgeState(')
+    badge_end = app_js.index('\n  function ', badge_start + 1)
+    badge_body = app_js[badge_start:badge_end]
+    assert 'hidden: mode === \'flat\' || total === 0,' in badge_body
+    assert 'label: `折叠 ${collapsed}/${total} 组`,' in badge_body
+    assert "action: total > 0 && collapsed === total ? 'expand' : 'collapse'" in badge_body
+
+    bulk_start = app_js.index('function updateIssueGroupBulkButtons(')
+    bulk_end = app_js.index('\n  function ', bulk_start + 1)
+    bulk_body = app_js[bulk_start:bulk_end]
+    assert 'const active = mode !== \'flat\';' in bulk_body
+    assert 'if (collapse) collapse.disabled = !active;' in bulk_body
+    assert 'if (expand) expand.disabled = !active;' in bulk_body
+    assert 'const state = issueCollapsedGroupBadgeState(groups, mode);' in bulk_body
+    assert 'badge.hidden = state.hidden;' in bulk_body
+    assert 'badge.textContent = state.label;' in bulk_body
+    assert 'if (badge.dataset) badge.dataset.action = state.action;' in bulk_body
+    assert "badge.setAttribute('aria-label', state.action === 'expand' ? '展开全部组' : '折叠全部组');" in bulk_body
+
+    save_start = app_js.index('function setAllIssueGroupsCollapsedAndSave(')
+    save_end = app_js.index('\n  function ', save_start + 1)
+    save_body = app_js[save_start:save_end]
+    assert 'setAllIssueGroupsCollapsed(collapsed);' in save_body
+    assert 'saveIssueGroupState();' in save_body
+    assert 'renderIssues();' in save_body
+
+    collapse_start = app_js.index('function setAllIssueGroupsCollapsed(')
+    collapse_end = app_js.index('\n  function ', collapse_start + 1)
+    collapse_body = app_js[collapse_start:collapse_end]
+    assert "if (mode === 'flat') return;" in collapse_body
+    assert 'state.issueCollapsedGroups.add(issueGroupKey(mode, group.name)));' in collapse_body
+    assert 'const prefix = `${mode}:`;' in collapse_body
+    assert 'if (key.startsWith(prefix)) state.issueCollapsedGroups.delete(key);' in collapse_body
+
+    assert "$('issue-collapse-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));" in app_js
+    assert "$('issue-expand-all').addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));" in app_js
+    assert "setAllIssueGroupsCollapsedAndSave(event.currentTarget.dataset.action === 'collapse');" in app_js
+    assert 'updateIssueGroupBulkButtons(groups);' in app_js
+    assert 'state.issueCollapsedGroups.clear();' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('updateIssueGroupBulkButtons', 'setAllIssueGroupsCollapsed',
+                      'issueCollapsedGroups', 'issue-collapse-all', 'issue-expand-all',
+                      'issue-collapsed-badge', 'issueGroupMode'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const issueList = [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'low', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.b', evidence: [],
+          locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueGroupMode = 'flat';
+      state.issueCollapsedGroups = new Set();
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      let saveCalls = 0;
+      saveIssueGroupState = () => { saveCalls += 1; };
+      let renders = 0;
+      renderIssues = () => {
+        renders += 1;
+        const mode = issueGroupMode();
+        const groups = mode === 'flat' ? [] : groupIssuesBy(visibleIssues(), mode);
+        updateIssueGroupBulkButtons(groups);
+        const select = {dataset: {focusKey: 'select:' + issueList[0].id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      // 复刻启动区 3910-3914 的三个监听器
+      const collapseAll = document.getElementById('issue-collapse-all');
+      const expandAll = document.getElementById('issue-expand-all');
+      const badge = document.getElementById('issue-collapsed-badge');
+      collapseAll.addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(true));
+      expandAll.addEventListener('click', () => setAllIssueGroupsCollapsedAndSave(false));
+      badge.addEventListener('click', (event) => {
+        setAllIssueGroupsCollapsedAndSave(event.currentTarget.dataset.action === 'collapse');
+      });
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      setUnreviewedOnly = () => {};
+      restoreIssueFilterState = () => {};
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const snap = () => ({
+        collapseDisabled: collapseAll.disabled, expandDisabled: expandAll.disabled,
+        badgeHidden: badge.hidden, badgeText: badge.textContent,
+        action: badge.dataset.action, ariaLabel: badge.getAttribute('aria-label'),
+        collapsed: [...state.issueCollapsedGroups].sort(),
+        saveCalls, renders
+      });
+
+      renderIssues();
+      const flat = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      state.issueGroupMode = 'rule';
+      renderIssues();
+      const groups = groupIssuesBy(visibleIssues(), 'rule');
+      const badgeState = issueCollapsedGroupBadgeState(groups, 'rule');
+      const grouped = snap();
+
+      collapseAll.listeners.click[0]();
+      const afterCollapseAll = snap();
+
+      badge.listeners.click[0]({currentTarget: badge});
+      const afterBadgeToggle = snap();
+
+      collapseAll.listeners.click[0]();
+      expandAll.listeners.click[0]();
+      const afterExpandAll = snap();
+
+      collapseAll.listeners.click[0]();
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: issueList});
+      const afterAdoptCollapsed = [...state.issueCollapsedGroups];
+      const afterAdoptMode = state.issueGroupMode;
+      renderIssues();
+      const afterAdopt = snap();
+
+      return {flat, jump, afterJump, badgeState, grouped, afterCollapseAll,
+        afterBadgeToggle, afterExpandAll, afterAdoptCollapsed, afterAdoptMode, afterAdopt};
+    ''', real_timers=True)
+    assert result['flat'] == {'collapseDisabled': True, 'expandDisabled': True,
+        'badgeHidden': True, 'badgeText': '折叠 0/0 组', 'action': 'collapse',
+        'ariaLabel': '折叠全部组', 'collapsed': [], 'saveCalls': 0, 'renders': 1}
+    assert result['jump'] is True
+    assert result['afterJump'] == {**result['flat'], 'renders': 2}  # 跳转前后折叠控件完全一致
+    assert result['badgeState'] == {'total': 2, 'collapsed': 0, 'hidden': False,
+        'label': '折叠 0/2 组', 'action': 'collapse'}
+    assert result['grouped'] == {'collapseDisabled': False, 'expandDisabled': False,
+        'badgeHidden': False, 'badgeText': '折叠 0/2 组', 'action': 'collapse',
+        'ariaLabel': '折叠全部组', 'collapsed': [], 'saveCalls': 0, 'renders': 3}
+    assert result['afterCollapseAll'] == {'collapseDisabled': False, 'expandDisabled': False,
+        'badgeHidden': False, 'badgeText': '折叠 2/2 组', 'action': 'expand',
+        'ariaLabel': '展开全部组', 'collapsed': ['rule:lg.rule.a', 'rule:lg.rule.b'],
+        'saveCalls': 1, 'renders': 4}
+    assert result['afterBadgeToggle'] == {'collapseDisabled': False, 'expandDisabled': False,
+        'badgeHidden': False, 'badgeText': '折叠 0/2 组', 'action': 'collapse',
+        'ariaLabel': '折叠全部组', 'collapsed': [], 'saveCalls': 2, 'renders': 5}
+    assert result['afterExpandAll'] == {'collapseDisabled': False, 'expandDisabled': False,
+        'badgeHidden': False, 'badgeText': '折叠 0/2 组', 'action': 'collapse',
+        'ariaLabel': '折叠全部组', 'collapsed': [], 'saveCalls': 4, 'renders': 7}
+    assert result['afterAdoptCollapsed'] == []
+    assert result['afterAdoptMode'] == 'flat'
+    assert result['afterAdopt'] == {'collapseDisabled': True, 'expandDisabled': True,
+        'badgeHidden': True, 'badgeText': '折叠 0/0 组', 'action': 'collapse',
+        'ariaLabel': '折叠全部组', 'collapsed': [], 'saveCalls': 5, 'renders': 9}
+
+
+def test_ui_jump_compare_filter_controls_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    sync_start = app_js.index('function syncCompareFilterControls(')
+    sync_end = app_js.index('\n  function ', sync_start + 1)
+    sync_body = app_js[sync_start:sync_end]
+    assert "const input = $('compare-filter');" in sync_body
+    assert "const severity = $('compare-severity-filter');" in sync_body
+    assert "const reviewStatus = $('compare-review-status-filter');" in sync_body
+    assert "const scanner = $('compare-scanner-filter');" in sync_body
+    assert "const rule = $('compare-rule-filter');" in sync_body
+    assert "const groupMode = $('compare-group-mode');" in sync_body
+    assert "const checkbox = $('compare-status-change');" in sync_body
+    assert 'if (input) input.value = state.compareFilter;' in sync_body
+    assert 'if (severity) severity.value = state.compareSeverity;' in sync_body
+    assert 'if (reviewStatus) reviewStatus.value = state.compareReviewStatus;' in sync_body
+    assert 'if (scanner) scanner.value = state.compareScanner;' in sync_body
+    assert 'if (rule) rule.value = state.compareRule;' in sync_body
+    assert 'if (groupMode) groupMode.value = compareGroupMode();' in sync_body
+    assert 'if (checkbox) checkbox.checked = state.compareStatusChangedOnly;' in sync_body
+
+    rule_start = app_js.index('function syncCompareRuleOptions(')
+    rule_end = app_js.index('\n  function ', rule_start + 1)
+    rule_body = app_js[rule_start:rule_end]
+    assert "if (state.compareRule !== 'all' && !rules.includes(state.compareRule)) {" in rule_body
+    assert "state.compareRule = 'all';" in rule_body
+    assert "const allOption = node('option', '', '全部规则');" in rule_body
+    assert "allOption.value = 'all';" in rule_body
+    assert 'select.replaceChildren(allOption, ...ruleOptions);' in rule_body
+
+    reset_start = app_js.index('function resetCompareFilters(')
+    reset_end = app_js.index('\n  function ', reset_start + 1)
+    reset_body = app_js[reset_start:reset_end]
+    assert "state.compareFilter = '';" in reset_body
+    assert "state.compareSeverity = 'all';" in reset_body
+    assert "state.compareReviewStatus = 'all';" in reset_body
+    assert "state.compareScanner = 'all';" in reset_body
+    assert "state.compareRule = 'all';" in reset_body
+    assert 'state.compareStatusChangedOnly = false;' in reset_body
+    assert 'syncCompareFilterControls();' in reset_body
+    assert 'if (render) renderComparison({ focusFirst });' in reset_body
+
+    render_start = app_js.index('function renderComparison(')
+    render_end = app_js.index('\n  async function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert 'syncCompareRuleOptions(result);' in render_body
+    assert 'syncCompareFilterControls();' in render_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    adopt_body = app_js[adopt_start:adopt_end]
+    for forbidden in ('compareFilter', 'compareSeverity', 'compareRule', 'compareGroupMode'):
+        assert forbidden not in adopt_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('syncCompareFilterControls', 'syncCompareRuleOptions', 'resetCompareFilters',
+                      'compareFilter', 'compareSeverity', 'compareRule', 'compareGroupMode',
+                      'compareStatusChangedOnly'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '', tabIndex: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get options() { return this.children; },
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      ['compare-severity-filter', 'compare-review-status-filter', 'compare-scanner-filter',
+        'compare-rule-filter', 'compare-group-mode'].forEach((id) => {
+        const el = document.getElementById(id);
+        el.tag = 'select';
+        el.tagName = 'SELECT';
+        el.value = 'all';
+      });
+      document.getElementById('compare-group-mode').value = 'flat';
+      document.getElementById('compare-filter').tag = 'input';
+      document.getElementById('compare-status-change').tag = 'input';
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.comparison = {unchanged: {count: 2, issues: [
+        {issue_id: 'ISSUE-1', rule_id: 'lg.rule.a', scanner: 'semgrep',
+          path: 'src/a.py', line: '11', severity: 'high', review_status: 'unreviewed'},
+        {issue_id: 'ISSUE-2', rule_id: 'lg.rule.b', scanner: 'gitleaks',
+          path: 'src/b.py', line: '22', severity: 'low', review_status: 'confirmed'}
+      ]}};
+      state.compareGroup = 'unchanged';
+      state.compareGroupMode = 'flat';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareFocusIndex = -1;
+      state.comparing = false;
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      updateCompareFilterExport = () => {};
+
+      const realRenderComparison = renderComparison;
+      let renderComparisonCalls = 0;
+      renderComparison = (opts) => { renderComparisonCalls += 1; return realRenderComparison(opts); };
+
+      const filterIds = ['compare-filter', 'compare-severity-filter', 'compare-review-status-filter',
+        'compare-scanner-filter', 'compare-rule-filter', 'compare-group-mode'];
+      const snap = () => ({
+        values: Object.fromEntries(filterIds.map((fid) => [fid, document.getElementById(fid).value])),
+        checked: document.getElementById('compare-status-change').checked,
+        state: {
+          compareFilter: state.compareFilter, compareSeverity: state.compareSeverity,
+          compareReviewStatus: state.compareReviewStatus, compareScanner: state.compareScanner,
+          compareRule: state.compareRule, compareGroupMode: compareGroupMode(),
+          compareStatusChangedOnly: state.compareStatusChangedOnly
+        },
+        ruleOptions: document.getElementById('compare-rule-filter').children.map((o) => ({text: o.textContent, value: o.value})),
+        renderComparisonCalls
+      });
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      renderComparison();
+      const afterRender = snap();
+
+      state.compareSeverity = 'high';
+      syncCompareFilterControls();
+      const severityChanged = snap();
+
+      state.compareRule = 'lg.rule.x';
+      syncCompareRuleOptions(state.comparison);
+      syncCompareFilterControls();
+      const invalidRule = snap();
+
+      state.compareRule = 'lg.rule.a';
+      syncCompareRuleOptions(state.comparison);
+      syncCompareFilterControls();
+      const validRule = snap();
+
+      state.compareFilter = 'abc';
+      state.compareSeverity = 'high';
+      state.compareStatusChangedOnly = true;
+      syncCompareFilterControls();
+      const beforeReset = snap();
+      resetCompareFilters(false);
+      const afterNoRenderReset = snap();
+      resetCompareFilters();
+      const afterReset = snap();
+
+      return {jump, afterJump, afterRender, severityChanged, invalidRule,
+        validRule, beforeReset, afterNoRenderReset, afterReset};
+    ''', real_timers=True)
+    default_values = {'compare-filter': '', 'compare-severity-filter': 'all',
+        'compare-review-status-filter': 'all', 'compare-scanner-filter': 'all',
+        'compare-rule-filter': 'all', 'compare-group-mode': 'flat'}
+    default_state = {'compareFilter': '', 'compareSeverity': 'all',
+        'compareReviewStatus': 'all', 'compareScanner': 'all', 'compareRule': 'all',
+        'compareGroupMode': 'flat', 'compareStatusChangedOnly': False}
+    default_options = [{'text': '全部规则', 'value': 'all'},
+        {'text': 'lg.rule.a', 'value': 'lg.rule.a'},
+        {'text': 'lg.rule.b', 'value': 'lg.rule.b'}]
+
+    assert result['jump'] is True
+    assert result['afterJump'] == {'values': default_values, 'checked': False,
+        'state': default_state, 'ruleOptions': [], 'renderComparisonCalls': 0}
+    assert result['afterRender'] == {'values': default_values, 'checked': False,
+        'state': default_state, 'ruleOptions': default_options, 'renderComparisonCalls': 1}
+    assert result['severityChanged']['values']['compare-severity-filter'] == 'high'
+    assert result['severityChanged']['state']['compareSeverity'] == 'high'
+    assert result['invalidRule']['state']['compareRule'] == 'all'
+    assert result['invalidRule']['values']['compare-rule-filter'] == 'all'
+    assert result['invalidRule']['ruleOptions'][0] == {'text': '全部规则', 'value': 'all'}
+    assert result['validRule']['state']['compareRule'] == 'lg.rule.a'
+    assert result['validRule']['values']['compare-rule-filter'] == 'lg.rule.a'
+    assert result['beforeReset']['values']['compare-filter'] == 'abc'
+    assert result['beforeReset']['values']['compare-severity-filter'] == 'high'
+    assert result['beforeReset']['checked'] is True
+    assert result['afterNoRenderReset'] == {'values': default_values, 'checked': False,
+        'state': default_state, 'ruleOptions': default_options, 'renderComparisonCalls': 1}
+    assert result['afterReset'] == {'values': default_values, 'checked': False,
+        'state': default_state, 'ruleOptions': default_options, 'renderComparisonCalls': 2}
