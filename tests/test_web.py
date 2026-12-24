@@ -29811,3 +29811,224 @@ def test_ui_jump_pagination_nav_isolation():
                   'hasPagination': False, 'prevDisabled': True, 'nextDisabled': True}
     }
     assert result['noPagesGoto'] is False
+
+
+def test_ui_jump_comparison_panel_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    cmp_start = app_js.index('function renderComparison(')
+    cmp_end = app_js.index('\n  async function ', cmp_start + 1)
+    cmp_body = app_js[cmp_start:cmp_end]
+    assert 'const result = state.comparison;' in cmp_body
+    assert 'if (!result || !summary || !list || !filters) return;' in cmp_body
+    assert "summary.querySelectorAll('[data-compare-group]').forEach((button) => {" in cmp_body
+    assert "const badge = button.querySelector('.count-badge');" in cmp_body
+    assert 'if (badge) badge.textContent = String(Number(result[group]?.count || 0));' in cmp_body
+    assert "button.setAttribute('aria-pressed', String(group === state.compareGroup));" in cmp_body
+    assert 'reviewChanges.textContent = `复核变化 ${compareReviewChangedCount(result)}`;' in cmp_body
+    assert "$('compare-status-change-label').hidden = state.compareGroup !== 'unchanged';" in cmp_body
+    assert 'syncCompareRuleOptions(result);' in cmp_body
+    assert 'syncCompareFilterControls();' in cmp_body
+    assert '$(\'compare-filter-count\').textContent = compareFilterCount(' in cmp_body
+    assert "const itemNode = node('li', 'mono');" in cmp_body
+    assert "const copyButton = node('button', 'text-button compare-copy-location', '复制定位');" in cmp_body
+    assert 'copyButton.disabled = !compareLocationText(item);' in cmp_body
+    assert "copyButton.addEventListener('click', () => copyCompareLocation(item, index));" in cmp_body
+    assert 'itemNode.tabIndex = index === 0 ? 0 : -1;' in cmp_body
+    assert "if (index === 0) itemNode.setAttribute('aria-current', 'true');" in cmp_body
+    assert "node('li', 'compare-path-group')" in cmp_body
+    assert "toggle.setAttribute('aria-expanded', String(!isCompareGroupCollapsed(key)));" in cmp_body
+    assert "toggle.addEventListener('click', () => toggleCompareGroup(mode, group.name));" in cmp_body
+    assert "list.append(node('li', 'muted', '当前分组为空。'));" in cmp_body
+    assert "list.append(node('li', 'muted', '没有匹配的对比结果。'));" in cmp_body
+    assert 'state.compareFocusIndex = items.length ? 0 : -1;' in cmp_body
+    assert 'if (items.length && (focusFirst || focusWasInList)) setCompareFocus(0);' in cmp_body
+
+    run_start = app_js.index('async function runAuditComparison()')
+    run_end = app_js.index('\n  function ', run_start + 1)
+    run_body = app_js[run_start:run_end]
+    assert 'if (!state.ready || state.comparing) return;' in run_body
+    assert 'state.comparing = true;' in run_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('comparison', 'compareGroup', 'renderComparison', 'compareFocusIndex', 'comparing'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '', tabIndex: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const summary = document.getElementById('compare-summary');
+      const groups = ['unchanged', 'added', 'removed'].map((group) => {
+        const button = makeElement('button');
+        button.dataset.compareGroup = group;
+        const badge = makeElement('span');
+        badge.className = 'count-badge';
+        badge.textContent = 'INIT';
+        button.querySelector = (sel) => sel === '.count-badge' ? badge : null;
+        button.setAttribute('aria-pressed', 'INIT');
+        return {button, badge};
+      });
+      summary.querySelectorAll = (sel) => sel === '[data-compare-group]' ? groups.map((g) => g.button) : [];
+      const list = document.getElementById('compare-list');
+      const filters = document.getElementById('compare-filters');
+      const reviewChanges = document.getElementById('compare-review-changes');
+      const statusChangeLabel = document.getElementById('compare-status-change-label');
+      const filterCount = document.getElementById('compare-filter-count');
+      summary.hidden = true;
+      filters.hidden = true;
+      list.hidden = true;
+      statusChangeLabel.hidden = false;
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.comparison = null;
+      state.compareGroup = 'added';
+      state.compareGroupMode = 'flat';
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareFocusIndex = -1;
+      state.comparing = false;
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      updateCompareFilterExport = () => {};
+
+      const snap = () => ({
+        summaryHidden: summary.hidden, filtersHidden: filters.hidden, listHidden: list.hidden,
+        badges: groups.map((g) => g.badge.textContent),
+        pressed: groups.map((g) => g.button.getAttribute('aria-pressed')),
+        reviewChanges: reviewChanges.textContent,
+        statusChangeHidden: statusChangeLabel.hidden,
+        filterCount: filterCount.textContent,
+        rows: list.children.map((li) => ({
+          cls: li.className,
+          text: li.children.length ? li.children.map((c) => c.textContent) : [li.textContent],
+          attrs: li.attrs, tabIndex: li.tabIndex,
+          copy: (() => {
+            const b = li.children.find((c) => c.className.includes('compare-copy-location'));
+            return b ? {text: b.textContent, disabled: b.disabled, cls: b.className,
+              index: b.dataset.compareIndex} : null;
+          })()
+        })),
+        focusIndex: state.compareFocusIndex
+      });
+
+      // 跳转后 comparison=null：renderComparison 直接早退（无写入）
+      const jump = jumpToNextUnreviewed();
+      renderComparison();
+      const earlyReturn = snap();
+
+      const item1 = {issue_id: 'ISSUE-1', rule_id: 'lg.rule.a', scanner: 'semgrep',
+        path: 'src/a.py', line: '11', severity: 'high', review_status: 'unreviewed',
+        base_review_status: 'confirmed', current_review_status: 'unreviewed'};
+      const item2 = {issue_id: 'ISSUE-2', rule_id: 'lg.rule.b', scanner: 'gitleaks',
+        path: 'src/b.py', line: '22', severity: 'low', review_status: 'confirmed',
+        current_review_status: 'confirmed'};
+      const item3 = {issue_id: 'ISSUE-3', rule_id: 'lg.rule.c', scanner: 'semgrep',
+        path: 'src/c.py', line: '33', severity: 'medium', review_status: 'unreviewed'};
+      state.comparison = {
+        unchanged: {count: 2, issues: [item1, item2]},
+        added: {count: 1, issues: [item3]},
+        removed: {count: 0, issues: []}
+      };
+      state.compareGroup = 'unchanged';
+      renderComparison();
+      const unchanged = snap();
+      const comparisonRef = state.comparison;
+
+      // 跳转不触碰对比状态与渲染结果
+      const jumpWithComparison = jumpToNextUnreviewed();
+      const afterJump = snap();
+      const sameComparisonRef = state.comparison === comparisonRef;
+
+      state.compareGroup = 'added';
+      renderComparison();
+      const added = snap();
+
+      state.compareGroup = 'removed';
+      renderComparison();
+      const removed = snap();
+
+      return {jump, earlyReturn, unchanged, jumpWithComparison, afterJump,
+        sameComparisonRef, added, removed};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['earlyReturn'] == {
+        'summaryHidden': True, 'filtersHidden': True, 'listHidden': True,
+        'badges': ['INIT', 'INIT', 'INIT'], 'pressed': ['INIT', 'INIT', 'INIT'],
+        'reviewChanges': '', 'statusChangeHidden': False, 'filterCount': '',
+        'rows': [], 'focusIndex': -1
+    }  # comparison=null 时零写入
+    assert result['unchanged']['summaryHidden'] is False
+    assert result['unchanged']['filtersHidden'] is False
+    assert result['unchanged']['listHidden'] is False
+    assert result['unchanged']['badges'] == ['2', '1', '0']
+    assert result['unchanged']['pressed'] == ['true', 'false', 'false']
+    assert result['unchanged']['reviewChanges'] == '复核变化 1'
+    assert result['unchanged']['statusChangeHidden'] is False
+    assert result['unchanged']['filterCount'] == '总数 2 / 严重度 2 / 复核状态 2 / 扫描器 2 / 规则 2 / 可见 2'
+    assert result['unchanged']['focusIndex'] == 0
+    assert len(result['unchanged']['rows']) == 2
+    assert all(r['cls'] == 'mono' for r in result['unchanged']['rows'])
+    assert result['unchanged']['rows'][0]['text'][0] == 'ISSUE-1 · lg.rule.a · semgrep · src/a.py:11 · high · 已确认 → 待复核'
+    assert result['unchanged']['rows'][0]['text'][1] == '复制定位'
+    assert result['unchanged']['rows'][0]['attrs']['aria-current'] == 'true'
+    assert result['unchanged']['rows'][0]['tabIndex'] == 0
+    assert result['unchanged']['rows'][1]['attrs'].get('aria-current') is None
+    assert result['unchanged']['rows'][1]['tabIndex'] == -1
+    assert all(r['copy'] == {'text': '复制定位', 'disabled': False,
+                             'cls': 'text-button compare-copy-location',
+                             'index': str(i)} for i, r in enumerate(result['unchanged']['rows']))
+    assert result['jumpWithComparison'] is True
+    assert result['sameComparisonRef'] is True
+    assert result['afterJump'] == result['unchanged']  # 跳转前后对比面板完全一致
+    assert result['added']['pressed'] == ['false', 'true', 'false']
+    assert result['added']['statusChangeHidden'] is True
+    assert result['added']['filterCount'] == '总数 1 / 严重度 1 / 复核状态 1 / 扫描器 1 / 规则 1 / 可见 1'
+    assert [r['text'][0] for r in result['added']['rows']] == ['ISSUE-3 · lg.rule.c · semgrep · src/c.py:33 · medium · 待复核']
+    assert result['added']['rows'][0]['attrs']['aria-current'] == 'true'
+    assert result['removed']['pressed'] == ['false', 'false', 'true']
+    assert result['removed']['rows'] == [{'cls': 'muted', 'text': ['当前分组为空。'], 'attrs': {}, 'tabIndex': 0, 'copy': None}]
+    assert result['removed']['focusIndex'] == -1
