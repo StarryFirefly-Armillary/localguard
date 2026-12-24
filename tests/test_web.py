@@ -30032,3 +30032,240 @@ def test_ui_jump_comparison_panel_isolation():
     assert result['removed']['pressed'] == ['false', 'false', 'true']
     assert result['removed']['rows'] == [{'cls': 'muted', 'text': ['当前分组为空。'], 'attrs': {}, 'tabIndex': 0, 'copy': None}]
     assert result['removed']['focusIndex'] == -1
+
+
+def test_ui_jump_issue_filters_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    pop_start = app_js.index('function populateFindingFilters(')
+    pop_end = app_js.index('\n  function ', pop_start + 1)
+    pop_body = app_js[pop_start:pop_end]
+    assert 'const options = findingsFilterOptions(all);' in pop_body
+    assert 'state.ruleFilterLabels = new Map(Object.entries(options.rule_labels || {}));' in pop_body
+    assert 'state.scannerFilterLabels = new Map(Object.entries(options.scanner_labels || {}));' in pop_body
+    assert "fillFilterSelect('rule-filter', options.rule_ids, '全部规则');" in pop_body
+    assert "fillFilterSelect('scanner-filter', options.scanners, '全部扫描器/引擎');" in pop_body
+    assert "fillFilterSelect('triage-filter', TRIAGE_FILTER_VALUES, '全部分诊');" in pop_body
+    assert "fillFilterSelect('review-filter', REVIEW_FILTER_VALUES, '全部复核状态');" in pop_body
+    assert 'applyPendingFilterState();' in pop_body
+
+    fill_start = app_js.index('function fillFilterSelect(')
+    fill_end = app_js.index('\n  function ', fill_start + 1)
+    fill_body = app_js[fill_start:fill_end]
+    assert "const searchable = ['rule-filter', 'scanner-filter', 'triage-filter', 'review-filter'].includes(id);" in fill_body
+    assert 'const isSearchInput = searchable && (tag === \'input\' || Boolean(control.getAttribute?.(\'list\')));' in fill_body
+    assert 'option.dataset.filterValue = value;' in fill_body
+    assert "if (option.setAttribute) option.setAttribute('data-filter-value', value);" in fill_body
+    assert 'list.replaceChildren(...options);' in fill_body
+    assert "control.value = values.includes(current) ? searchFilterLabelFor(id, current) : '';" in fill_body
+    assert 'renderSearchFilterOptions(id, control.value);' in fill_body
+
+    filters_start = app_js.index('function issueFilters()')
+    filters_end = app_js.index('\n  function ', filters_start + 1)
+    filters_body = app_js[filters_start:filters_end]
+    assert 'severity: state.severity,' in filters_body
+    assert "review: searchFilterValueFromInput('review-filter', $('review-filter')?.value)," in filters_body
+    assert "triage: searchFilterValueFromInput('triage-filter', $('triage-filter')?.value)," in filters_body
+    assert "rule_id: ruleFilterValueFromInput($('rule-filter')?.value)," in filters_body
+    assert "scanner: searchFilterValueFromInput('scanner-filter', $('scanner-filter')?.value)," in filters_body
+    assert "search: cleanSearchInput($('issue-search')?.value)," in filters_body
+    assert "title_search: cleanSearchInput($('issue-title-search')?.value)," in filters_body
+    assert "$('issue-search').addEventListener('input', renderIssues);" in app_js
+
+    restore_start = app_js.index('function restoreIssueFilterState(')
+    restore_end = app_js.index('\n  function ', restore_start + 1)
+    restore_body = app_js[restore_start:restore_end]
+    assert "state.severity = 'all';" in restore_body
+    assert "setFilterSelectValue('review-filter', 'all');" in restore_body
+    assert "setFilterSelectValue('rule-filter', 'all');" in restore_body
+    assert "setFilterSelectValue('scanner-filter', 'all');" in restore_body
+    assert "applyIssueSearchValue('');" in restore_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('populateFindingFilters', 'issueFilters', 'fillFilterSelect',
+                      'FilterLabels', 'pendingFilterState', 'issue-search', 'state.severity'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {},
+          get options() { return this.children; },
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          removeAttribute(name) { delete this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          contains: () => false,
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          scrollIntoView() {}
+        };
+        el.classList = {
+          toggle() {}, remove() {}, add() {},
+          contains(name) { return String(el.className).split(' ').includes(name); }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      ['rule-filter', 'scanner-filter', 'triage-filter', 'review-filter'].forEach((id) => {
+        const input = document.getElementById(id);
+        input.tag = 'input';
+        input.tagName = 'INPUT';
+        input.setAttribute('list', id + '-options');
+        document.getElementById(id + '-options').tag = 'datalist';
+      });
+      ['issue-search', 'issue-title-search'].forEach((id) => {
+        const input = document.getElementById(id);
+        input.tag = 'input';
+        input.tagName = 'INPUT';
+      });
+      const sort = document.getElementById('issue-sort');
+      sort.tag = 'select';
+      sort.tagName = 'SELECT';
+      ['risk', 'file', 'severity', 'review_status', 'rule'].forEach((v) => {
+        const opt = makeElement('option');
+        opt.value = v;
+        sort.append(opt);
+      });
+      sort.value = 'risk';
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.severity = 'all';
+      state.issueSort = 'risk';
+      state.pendingFilterState = null;
+      state.ruleFilterLabels = new Map();
+      state.scannerFilterLabels = new Map();
+      state.reviewFilterLabels = new Map(Object.entries(DECISIONS));
+      state.triageFilterLabels = new Map(Object.entries(TRIAGE_FILTER_LABELS));
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      let renderCalls = 0;
+      renderIssues = () => {
+        renderCalls += 1;
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      document.getElementById('issue-search').addEventListener('input', renderIssues);
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      renderSeverityFilterButtons = () => {};
+      findingsFilterOptions = () => ({
+        rule_ids: ['lg.rule.a', 'lg.rule.b'],
+        scanners: ['semgrep', 'gitleaks'],
+        rule_labels: {'lg.rule.a': 'Rule A'},
+        scanner_labels: {semgrep: 'Semgrep'}
+      });
+      stopPolling = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      resetPreview = () => {};
+      alertIn = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const filterIds = ['review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'];
+      const optionSnap = (id) => document.getElementById(id + '-options').children.map((o) => ({
+        value: o.value, text: o.textContent, filterValue: o.dataset.filterValue,
+        attr: o.getAttribute('data-filter-value'), hidden: o.hidden
+      }));
+      const snap = () => ({
+        filters: issueFilters(),
+        inputs: Object.fromEntries(filterIds.map((fid) => [fid, document.getElementById(fid).value])),
+        search: document.getElementById('issue-search').value,
+        sort: sort.value,
+        ruleLabels: [...state.ruleFilterLabels],
+        scannerLabels: [...state.scannerFilterLabels]
+      });
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      populateFindingFilters([issue]);
+      const populated = {snap: snap(),
+        options: Object.fromEntries(filterIds.map((fid) => [fid, optionSnap(fid)]))};
+
+      document.getElementById('rule-filter').value = 'lg.rule.a · Rule A';
+      document.getElementById('scanner-filter').value = 'semgrep · Semgrep';
+      document.getElementById('review-filter').value = 'confirmed · 已确认';
+      document.getElementById('triage-filter').value = 'likely_true · 可能是真的';
+      renderSearchFilterOptions('rule-filter', 'Rule A');
+      const optionVisibility = optionSnap('rule-filter').map((o) => o.hidden);
+      const selectedFilters = issueFilters();
+
+      const renderCallsBeforeInput = renderCalls;
+      document.getElementById('issue-search').value = 'src/a.py';
+      document.getElementById('issue-search').listeners.input[0]();
+      const afterSearchInput = {filters: issueFilters(), renderDelta: renderCalls - renderCallsBeforeInput};
+
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [issue]});
+      const afterAdopt = snap();
+
+      return {jump, afterJump, populated, optionVisibility, selectedFilters,
+        afterSearchInput, afterAdopt};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    default_filters = {'severity': 'all', 'review': 'all', 'triage': 'all',
+                       'rule_id': 'all', 'scanner': 'all', 'search': '', 'title_search': ''}
+    assert result['afterJump']['filters'] == default_filters
+    assert result['afterJump']['inputs'] == {fid: '' for fid in ('review-filter', 'triage-filter', 'rule-filter', 'scanner-filter')}
+    assert result['afterJump']['search'] == ''
+    assert result['afterJump']['sort'] == 'risk'
+
+    assert result['populated']['snap']['ruleLabels'] == [['lg.rule.a', 'Rule A']]
+    assert result['populated']['snap']['scannerLabels'] == [['semgrep', 'Semgrep']]
+    assert result['populated']['snap']['inputs'] == {fid: '' for fid in ('review-filter', 'triage-filter', 'rule-filter', 'scanner-filter')}
+    assert result['populated']['snap']['filters'] == default_filters
+    assert result['populated']['options']['rule-filter'] == [
+        {'value': 'lg.rule.a · Rule A', 'text': 'lg.rule.a · Rule A', 'filterValue': 'lg.rule.a',
+         'attr': 'lg.rule.a', 'hidden': False},
+        {'value': 'lg.rule.b', 'text': 'lg.rule.b', 'filterValue': 'lg.rule.b',
+         'attr': 'lg.rule.b', 'hidden': False}
+    ]
+    assert [o['value'] for o in result['populated']['options']['scanner-filter']] == ['semgrep · Semgrep', 'gitleaks']
+    assert [o['value'] for o in result['populated']['options']['triage-filter']] == [
+        'likely_true · 可能是真的', 'likely_false · 可能误报', 'uncertain · 不确定',
+        'abstained · 模型未判定', 'none · 未分诊']
+    assert [o['value'] for o in result['populated']['options']['review-filter']] == [
+        'unreviewed · 待复核', 'confirmed · 已确认', 'false_positive · 误报']
+
+    assert result['optionVisibility'] == [False, True]  # renderSearchFilterOptions('rule-filter','Rule A')
+    assert result['selectedFilters'] == {'severity': 'all', 'review': 'confirmed',
+        'triage': 'likely_true', 'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
+        'search': '', 'title_search': ''}
+    assert result['afterSearchInput'] == {
+        'filters': {**default_filters, 'review': 'confirmed', 'triage': 'likely_true',
+                    'rule_id': 'lg.rule.a', 'scanner': 'semgrep', 'search': 'src/a.py'},
+        'renderDelta': 1}
+    assert result['afterAdopt']['filters'] == default_filters
+    assert result['afterAdopt']['inputs'] == {fid: '' for fid in ('review-filter', 'triage-filter', 'rule-filter', 'scanner-filter')}
+    assert result['afterAdopt']['search'] == ''
+    assert result['afterAdopt']['sort'] == 'risk'
