@@ -30685,3 +30685,222 @@ def test_ui_jump_compare_filter_controls_isolation():
         'state': default_state, 'ruleOptions': default_options, 'renderComparisonCalls': 1}
     assert result['afterReset'] == {'values': default_values, 'checked': False,
         'state': default_state, 'ruleOptions': default_options, 'renderComparisonCalls': 2}
+
+
+def test_ui_jump_compare_group_mode_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    mode_start = app_js.index('function compareGroupModeFromValue(')
+    mode_end = app_js.index('\n  function ', mode_start + 1)
+    mode_body = app_js[mode_start:mode_end]
+    assert "return value === 'path' || value === 'rule' ? value : 'flat';" in mode_body
+    getter_start = app_js.index('function compareGroupMode()')
+    getter_end = app_js.index('\n  function ', getter_start + 1)
+    assert 'return compareGroupModeFromValue(state.compareGroupMode);' in app_js[getter_start:getter_end]
+
+    collapsed_start = app_js.index('function isCompareGroupCollapsed(')
+    collapsed_end = app_js.index('\n  function ', collapsed_start + 1)
+    collapsed_body = app_js[collapsed_start:collapsed_end]
+    assert 'return state.compareCollapsedGroups.has(key);' in collapsed_body
+    toggle_collapsed_start = app_js.index('function toggleCompareGroupCollapsed(')
+    toggle_collapsed_end = app_js.index('\n  function ', toggle_collapsed_start + 1)
+    toggle_collapsed_body = app_js[toggle_collapsed_start:toggle_collapsed_end]
+    assert 'if (state.compareCollapsedGroups.has(key)) state.compareCollapsedGroups.delete(key);' in toggle_collapsed_body
+    assert 'else state.compareCollapsedGroups.add(key);' in toggle_collapsed_body
+
+    toggle_start = app_js.index('function toggleCompareGroup(')
+    toggle_end = app_js.index('\n  function ', toggle_start + 1)
+    toggle_body = app_js[toggle_start:toggle_end]
+    assert 'const key = compareGroupKey(mode, name);' in toggle_body
+    assert 'const beforeItems = displayCompareItems();' in toggle_body
+    assert 'const collapsing = !isCompareGroupCollapsed(key);' in toggle_body
+    assert 'toggleCompareGroupCollapsed(key);' in toggle_body
+    assert 'renderComparison();' in toggle_body
+    assert 'if (!afterItems.length) return;' in toggle_body
+    assert 'if (!collapsing) {' in toggle_body
+
+    assert "$('compare-group-mode').addEventListener('change', (event) => {" in app_js
+    assert 'state.compareGroupMode = compareGroupModeFromValue(event.target.value);' in app_js
+    assert 'renderComparison({ focusFirst: true });' in app_js
+    assert "toggle.setAttribute('aria-expanded', String(!isCompareGroupCollapsed(key)));" in app_js
+    assert 'if (!isCompareGroupCollapsed(key)) group.items.forEach(appendItemNode);' in app_js
+    assert '.filter((group) => !isCompareGroupCollapsed(compareGroupKey(mode, group.name)))' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('compareGroupMode', 'compareCollapsedGroups', 'toggleCompareGroup',
+                      'isCompareGroupCollapsed', 'compare-path-toggle', 'compare-group-mode'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '', tabIndex: 0,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get options() { return this.children; },
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        removeAttribute(name) { delete this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        contains: () => false,
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const summary = document.getElementById('compare-summary');
+      const groups = ['unchanged', 'added', 'removed'].map((group) => {
+        const button = makeElement('button');
+        button.dataset.compareGroup = group;
+        const badge = makeElement('span');
+        badge.className = 'count-badge';
+        button.querySelector = (sel) => sel === '.count-badge' ? badge : null;
+        return button;
+      });
+      summary.querySelectorAll = (sel) => sel === '[data-compare-group]' ? groups : [];
+      const list = document.getElementById('compare-list');
+      list.querySelectorAll = (sel) => sel === 'li[data-compare-index]'
+        ? list.children.filter((li) => li.dataset && Object.hasOwn(li.dataset, 'compareIndex'))
+        : [];
+      document.getElementById('compare-group-mode').tag = 'select';
+      document.getElementById('compare-group-mode').tagName = 'SELECT';
+      document.getElementById('compare-group-mode').addEventListener('change', (event) => {
+        state.compareGroupMode = compareGroupModeFromValue(event.target.value);
+        renderComparison({ focusFirst: true });
+      });
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/shared.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.comparison = {unchanged: {count: 2, issues: [
+        {issue_id: 'ISSUE-1', rule_id: 'lg.rule.a', scanner: 'semgrep',
+          path: 'src/shared.py', line: '11', severity: 'high', review_status: 'unreviewed'},
+        {issue_id: 'ISSUE-2', rule_id: 'lg.rule.b', scanner: 'gitleaks',
+          path: 'src/shared.py', line: '22', severity: 'low', review_status: 'confirmed'}
+      ]}};
+      state.compareGroup = 'unchanged';
+      state.compareGroupMode = 'flat';
+      state.compareCollapsedGroups = new Set();
+      state.compareFilter = '';
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      state.compareStatusChangedOnly = false;
+      state.compareFocusIndex = -1;
+      state.comparing = false;
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      updateCompareFilterExport = () => {};
+
+      const snap = () => ({
+        mode: compareGroupMode(),
+        collapsed: [...state.compareCollapsedGroups].sort(),
+        rows: list.children.map((li) => {
+          if (li.className === 'compare-path-group') {
+            const toggle = li.children[0];
+            return {kind: 'group', text: toggle.textContent, key: toggle.dataset.compareGroupKey,
+              expanded: toggle.getAttribute('aria-expanded'), hasClick: Boolean(toggle.listeners.click?.length)};
+          }
+          return {kind: 'item', text: li.children[0]?.textContent, index: li.dataset.compareIndex,
+            ariaCurrent: li.getAttribute('aria-current') ?? null, tabIndex: li.tabIndex};
+        })
+      });
+      const clickToggle = (index) => {
+        const heading = list.children.filter((li) => li.className === 'compare-path-group')[index];
+        heading.children[0].listeners.click[0]();
+      };
+      const changeMode = (value) => {
+        document.getElementById('compare-group-mode').listeners.change[0]({target: {value}});
+      };
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      state.compareGroupMode = 'rule';
+      renderComparison();
+      const ruleMode = snap();
+
+      clickToggle(0);
+      const afterCollapse = snap();
+
+      clickToggle(0);
+      const afterExpand = snap();
+
+      // 带对比分组状态跳转：不触碰模式与折叠集
+      state.compareCollapsedGroups.add('rule:lg.rule.a');
+      const beforeStateJump = {mode: compareGroupMode(), collapsed: [...state.compareCollapsedGroups]};
+      const jumpWithGroup = jumpToNextUnreviewed();
+      const afterStateJump = {mode: compareGroupMode(), collapsed: [...state.compareCollapsedGroups]};
+
+      changeMode('path');
+      const pathMode = snap();
+
+      changeMode('invalid');
+      const flatMode = snap();
+
+      return {jump, afterJump, ruleMode, afterCollapse, afterExpand,
+        beforeStateJump, jumpWithGroup, afterStateJump, pathMode, flatMode};
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['afterJump'] == {'mode': 'flat', 'collapsed': [], 'rows': []}
+    assert result['ruleMode'] == {'mode': 'rule', 'collapsed': [], 'rows': [
+        {'kind': 'group', 'text': 'lg.rule.a · 1 条', 'key': 'rule:lg.rule.a',
+         'expanded': 'true', 'hasClick': True},
+        {'kind': 'item', 'text': 'ISSUE-1 · lg.rule.a · semgrep · src/shared.py:11 · high · 待复核',
+         'index': '0', 'ariaCurrent': 'true', 'tabIndex': 0},
+        {'kind': 'group', 'text': 'lg.rule.b · 1 条', 'key': 'rule:lg.rule.b',
+         'expanded': 'true', 'hasClick': True},
+        {'kind': 'item', 'text': 'ISSUE-2 · lg.rule.b · gitleaks · src/shared.py:22 · low · 已确认',
+         'index': '1', 'ariaCurrent': None, 'tabIndex': -1}
+    ]}
+    assert result['afterCollapse'] == {'mode': 'rule', 'collapsed': ['rule:lg.rule.a'], 'rows': [
+        {'kind': 'group', 'text': 'lg.rule.a · 1 条', 'key': 'rule:lg.rule.a',
+         'expanded': 'false', 'hasClick': True},
+        {'kind': 'group', 'text': 'lg.rule.b · 1 条', 'key': 'rule:lg.rule.b',
+         'expanded': 'true', 'hasClick': True},
+        {'kind': 'item', 'text': 'ISSUE-2 · lg.rule.b · gitleaks · src/shared.py:22 · low · 已确认',
+         'index': '0', 'ariaCurrent': 'true', 'tabIndex': 0}
+    ]}
+    assert result['afterExpand'] == result['ruleMode']
+    assert result['jumpWithGroup'] is True
+    assert result['afterStateJump'] == result['beforeStateJump']
+    assert result['pathMode'] == {'mode': 'path', 'collapsed': ['rule:lg.rule.a'], 'rows': [
+        {'kind': 'group', 'text': 'src/shared.py · 2 条', 'key': 'path:src/shared.py',
+         'expanded': 'true', 'hasClick': True},
+        {'kind': 'item', 'text': 'ISSUE-1 · lg.rule.a · semgrep · src/shared.py:11 · high · 待复核',
+         'index': '0', 'ariaCurrent': 'true', 'tabIndex': 0},
+        {'kind': 'item', 'text': 'ISSUE-2 · lg.rule.b · gitleaks · src/shared.py:22 · low · 已确认',
+         'index': '1', 'ariaCurrent': None, 'tabIndex': -1}
+    ]}
+    assert result['flatMode'] == {'mode': 'flat', 'collapsed': ['rule:lg.rule.a'], 'rows': [
+        {'kind': 'item', 'text': 'ISSUE-1 · lg.rule.a · semgrep · src/shared.py:11 · high · 待复核',
+         'index': '0', 'ariaCurrent': 'true', 'tabIndex': 0},
+        {'kind': 'item', 'text': 'ISSUE-2 · lg.rule.b · gitleaks · src/shared.py:22 · low · 已确认',
+         'index': '1', 'ariaCurrent': None, 'tabIndex': -1}
+    ]}
