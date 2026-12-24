@@ -30904,3 +30904,126 @@ def test_ui_jump_compare_group_mode_isolation():
         {'kind': 'item', 'text': 'ISSUE-2 · lg.rule.b · gitleaks · src/shared.py:22 · low · 已确认',
          'index': '1', 'ariaCurrent': None, 'tabIndex': -1}
     ]}
+
+
+def test_ui_jump_connection_status_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    conn_start = app_js.index('function setConnection(')
+    conn_end = app_js.index('\n  class ApiError', conn_start + 1)
+    conn_body = app_js[conn_start:conn_end]
+    assert '$(\'connection-status\').className = `connection-status ${connected ? \'connected\' : \'disconnected\'}`;' in conn_body
+    assert "$('connection-text').textContent = message || (connected ? '本地服务已连接' : '本地服务未连接');" in conn_body
+
+    req_start = app_js.index('async function request(')
+    req_end = app_js.index('\n  async function tool(', req_start + 1)
+    req_body = app_js[req_start:req_end]
+    assert 'if (response.ok && response.status === 204) { setConnection(true); return {}; }' in req_body
+    assert "setConnection(false, '会话需要重新连接');" in req_body
+    assert 'setConnection(true);' in req_body
+    assert "setConnection(false, '本地连接中断');" in req_body
+
+    boot_start = app_js.index('async function connectSession()')
+    boot_end = app_js.index('\n  function switchMode(', boot_start + 1)
+    boot_body = app_js[boot_start:boot_end]
+    assert "setConnection(false, '连接本地服务中');" in boot_body
+    assert 'setConnection(true);' in boot_body
+    assert 'setConnection(false);' in boot_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'setConnection' not in app_js[adopt_start:adopt_end]
+    render_start = app_js.index('function renderAudit(')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    assert 'setConnection' not in app_js[render_start:render_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('setConnection', 'connection-status', 'connection-text'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      // 复刻 index.html:24 的初始标记
+      document.getElementById('connection-status').className = 'connection-status';
+      document.getElementById('connection-text').textContent = '连接本地服务中';
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit.issues;
+      visibleIssues = () => state.audit.issues;
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const statusEl = document.getElementById('connection-status');
+      const textEl = document.getElementById('connection-text');
+      const snap = () => ({cls: statusEl.className, text: textEl.textContent});
+
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      setConnection(true);
+      const connected = snap();
+      setConnection(false, '服务暂时不可用');
+      const disconnectedMessage = snap();
+      setConnection(true);
+      const connectedDefault = snap();
+      setConnection(false);
+      const disconnectedDefault = snap();
+
+      // request 驱动连接状态：204 成功 / 网络中断
+      let fetchImpl = () => Promise.resolve({ok: true, status: 204});
+      globalThis.fetch = (...args) => fetchImpl(...args);
+      return request('/api/ping').then((res) => {
+        const after204 = {res, ...snap()};
+        fetchImpl = () => Promise.reject(new Error('offline'));
+        return request('/api/ping').then(() => ({after204, afterFailure: snap()}),
+          (err) => ({after204, afterFailure: snap(), errorName: err.name}));
+      }).then((driver) => ({jump, afterJump, connected, disconnectedMessage,
+        connectedDefault, disconnectedDefault, driver}));
+    ''', real_timers=True)
+    initial = {'cls': 'connection-status', 'text': '连接本地服务中'}
+    assert result['jump'] is True
+    assert result['afterJump'] == initial  # 跳转不改连接状态
+    assert result['connected'] == {'cls': 'connection-status connected', 'text': '本地服务已连接'}
+    assert result['disconnectedMessage'] == {'cls': 'connection-status disconnected', 'text': '服务暂时不可用'}
+    assert result['connectedDefault'] == {'cls': 'connection-status connected', 'text': '本地服务已连接'}
+    assert result['disconnectedDefault'] == {'cls': 'connection-status disconnected', 'text': '本地服务未连接'}
+    assert result['driver']['after204'] == {'res': {}, 'cls': 'connection-status connected', 'text': '本地服务已连接'}
+    assert result['driver']['afterFailure'] == {'cls': 'connection-status disconnected', 'text': '本地连接中断'}
+    assert result['driver']['errorName'] == 'ApiError'
