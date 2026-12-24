@@ -31027,3 +31027,154 @@ def test_ui_jump_connection_status_isolation():
     assert result['driver']['after204'] == {'res': {}, 'cls': 'connection-status connected', 'text': '本地服务已连接'}
     assert result['driver']['afterFailure'] == {'cls': 'connection-status disconnected', 'text': '本地连接中断'}
     assert result['driver']['errorName'] == 'ApiError'
+
+
+def test_ui_jump_button_state_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    next_start = app_js.index('function nextUnreviewedVisibleIssue()')
+    next_end = app_js.index('\n  function ', next_start + 1)
+    next_body = app_js[next_start:next_end]
+    assert "const candidates = visibleIssues().filter((issue) => reviewOf(issue) === 'unreviewed');" in next_body
+    assert 'if (!candidates.length) return null;' in next_body
+    assert 'const currentIndex = candidates.findIndex((issue) => text(issue.id) === state.selectedIssue);' in next_body
+    assert 'return candidates[(currentIndex + 1) % candidates.length];' in next_body
+
+    disabled_start = app_js.index('function jumpNextUnreviewedDisabled()')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    disabled_body = app_js[disabled_start:disabled_end]
+    assert 'return !state.ready || !state.audit?.audit_id || isActive()' in disabled_body
+    assert '|| !issues().length || !nextUnreviewedVisibleIssue();' in disabled_body
+
+    render_start = app_js.index('function renderJumpNextUnreviewedButton()')
+    render_end = app_js.index('\n  function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert "if (typeof document === 'undefined') return;" in render_body
+    assert "const button = $('jump-next-unreviewed');" in render_body
+    assert 'if (!button) return;' in render_body
+    assert 'const hasUnreviewed = Boolean(nextUnreviewedVisibleIssue());' in render_body
+    assert 'button.disabled = jumpNextUnreviewedDisabled();' in render_body
+    assert "button.textContent = hasUnreviewed ? '下一待复核' : '无待复核';" in render_body
+
+    assert "$('jump-next-unreviewed').addEventListener('click', () => jumpToNextUnreviewed());" in app_js
+    assert 'renderJumpNextUnreviewedButton();' in app_js[app_js.index('function renderIssues('):app_js.index('function renderIssues(') + 16000]
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_end = app_js.index('\n  function ', adopt_start + 1)
+    assert 'renderJumpNextUnreviewedButton' not in app_js[adopt_start:adopt_end]
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    assert 'renderIssues();' in jump_body
+    assert 'renderJumpNextUnreviewedButton' not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const issueList = [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'low', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.b', evidence: [],
+          locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      let active = false;
+      isActive = () => active;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        renderJumpNextUnreviewedButton();
+        const select = {dataset: {focusKey: 'select:' + issueList[0].id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      const button = document.getElementById('jump-next-unreviewed');
+      button.addEventListener('click', () => jumpToNextUnreviewed());
+
+      const snap = () => ({disabled: button.disabled, text: button.textContent,
+        nextId: nextUnreviewedVisibleIssue()?.id || null, selected: state.selectedIssue});
+
+      renderJumpNextUnreviewedButton();
+      const initial = snap();
+      const jumped = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      state.reviews.set(issueList[0].id, 'confirmed');
+      state.reviews.set(issueList[1].id, 'confirmed');
+      renderJumpNextUnreviewedButton();
+      const allReviewed = snap();
+
+      state.reviews.clear();
+      state.audit = null;
+      renderJumpNextUnreviewedButton();
+      const noAudit = snap();
+
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      active = true;
+      renderJumpNextUnreviewedButton();
+      const running = snap();
+      active = false;
+
+      state.ready = false;
+      renderJumpNextUnreviewedButton();
+      const notReady = snap();
+      state.ready = true;
+
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: []};
+      renderJumpNextUnreviewedButton();
+      const noIssues = snap();
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      state.selectedIssue = '';
+      renderJumpNextUnreviewedButton();
+
+      let clickCalls = 0;
+      const realJump = jumpToNextUnreviewed;
+      jumpToNextUnreviewed = () => { clickCalls += 1; return realJump(); };
+      const clickResult = button.listeners.click[0]();
+
+      return {initial, jumped, afterJump, allReviewed, noAudit, running, notReady,
+        noIssues, clickCalls, clickResult};
+    ''', real_timers=True)
+    assert result['initial'] == {'disabled': False, 'text': '下一待复核',
+        'nextId': 'a' * 32, 'selected': ''}
+    assert result['jumped'] is True
+    assert result['afterJump'] == {'disabled': False, 'text': '下一待复核',
+        'nextId': 'b' * 32, 'selected': 'a' * 32}  # 跳转后仍有未复核，按钮语义不变
+    assert result['allReviewed'] == {'disabled': True, 'text': '无待复核',
+        'nextId': None, 'selected': 'a' * 32}
+    assert result['noAudit'] == {'disabled': True, 'text': '无待复核', 'nextId': None, 'selected': 'a' * 32}
+    assert result['running'] == {'disabled': True, 'text': '下一待复核',
+        'nextId': 'b' * 32, 'selected': 'a' * 32}
+    assert result['notReady'] == {'disabled': True, 'text': '下一待复核',
+        'nextId': 'b' * 32, 'selected': 'a' * 32}
+    assert result['noIssues'] == {'disabled': True, 'text': '无待复核', 'nextId': None, 'selected': 'a' * 32}
+    assert result['clickCalls'] == 1
+    assert result['clickResult'] is True
