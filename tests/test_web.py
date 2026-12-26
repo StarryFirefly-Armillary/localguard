@@ -32549,3 +32549,401 @@ def test_ui_jump_recent_audits_isolation():
     }
     assert result['withAudit'] == {'adoptCalls': [], 'audit': result['beforeJump']['audit']}
     assert result['failed'] == {'resumeHidden': True, 'adoptCalls': [], 'toolCalls': 4}
+
+
+def test_ui_jump_submit_audit_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    sub_start = app_js.index('async function submitAudit(args)')
+    sub_end = app_js.index('\n  function ', sub_start + 1)
+    sub_body = app_js[sub_start:sub_end]
+    assert 'async function submitAudit(args) {' in sub_body
+    assert 'if (!args || !state.ready || state.submitting || isActive() || state.chatBusy || state.imageBusy) return;' in sub_body
+    assert 'state.submitting = true;' in sub_body
+    assert 'updateControls();' in sub_body
+    assert "alertIn('submit-alert', '');" in sub_body
+    assert 'if (/^https:\\/\\//i.test(target)) {' in sub_body
+    assert 'const ok = await confirmClone(target);' in sub_body
+    assert "if (!ok) { announce('已取消克隆，未创建审查任务。'); return; }" in sub_body
+    assert "alertIn('submit-alert', '正在克隆远程仓库到本地，请稍候…');" in sub_body
+    assert "cloned = await tool('clone_repository', { url: target }, 180000);" in sub_body
+    assert 'throw new ApiError(`克隆失败：${readable(error)} 仓库未更改，可重试或改用本地路径。`);' in sub_body
+    assert "target = cloned.path;" in sub_body
+    assert "$('target').value = target;" in sub_body
+    assert "const data = await tool('audit_repository', { ...args, target });" in sub_body
+    assert "if (!data.audit_id) throw new ApiError('服务未返回任务编号；请检查服务状态，重试可能创建新任务。');" in sub_body
+    assert 'adoptAudit({ ...data, target: data.target || target }, { ...args, target });' in sub_body
+    assert "announce('审查任务已提交，正在同步工具执行进度。');" in sub_body
+    assert "alertIn('submit-alert', readable(error), () => submitAudit(args), '重新提交');" in sub_body
+    assert 'finally { state.submitting = false; updateControls(); }' in sub_body
+
+    assert "$('start-audit').disabled = !state.ready || busy || isActive();" in app_js
+    assert "const busy = state.submitting || state.chatBusy || state.imageBusy;" in app_js
+    assert "$('audit-form').addEventListener('submit', (event) => {" in app_js
+    assert 'if (state.mode === \'form\') submitAudit(formArguments());' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('submitAudit', 'state.submitting', 'start-audit', 'submit-alert',
+                      'confirmClone', 'clone_repository', 'audit_repository', 'tool('):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          removeEventListener(type, listener) {
+            const list = this.listeners[type] || [];
+            const i = list.indexOf(listener);
+            if (i >= 0) list.splice(i, 1);
+          },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const toolCalls = [];
+      let toolImpl = () => Promise.resolve({});
+      tool = (name, args, timeout) => { toolCalls.push({name, args, timeout}); return toolImpl(name, args, timeout); };
+      const adoptCalls = [];
+      adoptAudit = (data, args) => { adoptCalls.push({data, args}); };
+      let confirmImpl = () => Promise.resolve(true);
+      confirmClone = (url) => confirmImpl(url);
+
+      // updateControls 下游最小依赖
+      renderJumpNextUnreviewedButton = () => {};
+      exportGroupSummaryDisabled = () => false;
+      exportGroupSummaryTextDisabled = () => false;
+      exportQueueListDisabled = () => false;
+      exportQueueProgressDisabled = () => false;
+      exportReviewNotesDisabled = () => false;
+      exportSeverityProgressDisabled = () => false;
+      groupSummaryExportModeDisabled = () => false;
+      selectedVisibleIssueIds = () => [];
+      issueGroupMode = () => 'flat';
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const currentAudit = {audit_id: 'current', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.ready = true;
+      state.audit = currentAudit;
+      state.selectedIssue = '';
+      state.submitting = false;
+      state.chatBusy = false;
+      state.imageBusy = false;
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+
+      $('target').value = 'C:/repo';
+      const alertSnap = () => document.getElementById('submit-alert').children.map((c) => ({tag: c.tagName, text: c.textContent}));
+      const snap = () => ({submitting: state.submitting, startDisabled: $('start-audit').disabled,
+        label: $('start-audit-label').textContent, alert: alertSnap(),
+        toolCalls: toolCalls.length, adoptCalls: adoptCalls.length, announcements: announcements.slice()});
+
+      updateControls();
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      let resolveAudit;
+      toolImpl = (name) => name === 'audit_repository'
+        ? new Promise((resolve) => { resolveAudit = resolve; })
+        : Promise.resolve({});
+      const auditArgs = {target: 'C:/repo', depth: 'quick'};
+      const submitPromise = submitAudit(auditArgs);
+      const pending = snap();
+      resolveAudit({audit_id: 'a-1', target: 'C:/repo'});
+      return submitPromise.then(() => {
+        const success = {snap: snap(), toolCalls: toolCalls.slice(), adoptCalls: adoptCalls.slice()};
+
+        const callsBeforeGuard = toolCalls.length;
+        state.submitting = true;
+        return submitAudit(auditArgs).then(() => {
+          const guard = {toolCallsDelta: toolCalls.length - callsBeforeGuard,
+            adoptCallsDelta: adoptCalls.length - success.adoptCalls.length};
+          state.submitting = false;
+          updateControls();
+
+          toolImpl = () => Promise.reject(new Error('模拟审计失败'));
+          return submitAudit(auditArgs).then(() => {
+            const failure = {snap: snap()};
+
+            toolCalls.length = 0;
+            adoptCalls.length = 0;
+            confirmImpl = () => Promise.resolve(false);
+            return submitAudit({target: 'https://example.com/repo'}).then(() => {
+              const cancel = {snap: snap(), toolCalls: toolCalls.length};
+
+              confirmImpl = () => Promise.resolve(true);
+              toolImpl = (name) => name === 'clone_repository'
+                ? Promise.resolve({path: 'C:/cloned'})
+                : Promise.resolve({audit_id: 'a-2', target: 'C:/cloned'});
+              return submitAudit({target: 'https://example.com/repo'}).then(() => {
+                const cloned = {toolCalls: toolCalls.slice(), adoptCalls: adoptCalls.slice(),
+                  targetValue: $('target').value, snap: snap()};
+                return {beforeJump, jump, afterJump, pending, success, guard, failure, cancel, cloned};
+              });
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    empty_alert = {'submitting': False, 'startDisabled': False, 'label': '开始新的审查',
+        'alert': [], 'toolCalls': 0, 'adoptCalls': 0, 'announcements': []}
+    assert result['beforeJump'] == empty_alert
+    assert result['jump'] is True
+    assert result['afterJump'] == empty_alert  # 跳转前后提交状态完全一致
+    assert result['pending'] == {'submitting': True, 'startDisabled': True, 'label': '正在提交…',
+        'alert': [], 'toolCalls': 1, 'adoptCalls': 0, 'announcements': []}
+    assert result['success'] == {
+        'snap': {'submitting': False, 'startDisabled': False, 'label': '开始新的审查',
+                 'alert': [], 'toolCalls': 1, 'adoptCalls': 1,
+                 'announcements': ['审查任务已提交，正在同步工具执行进度。']},
+        'toolCalls': [{'name': 'audit_repository',
+                       'args': {'target': 'C:/repo', 'depth': 'quick'}}],
+        'adoptCalls': [{'data': {'audit_id': 'a-1', 'target': 'C:/repo'},
+                        'args': {'target': 'C:/repo', 'depth': 'quick'}}]
+    }
+    assert result['guard'] == {'toolCallsDelta': 0, 'adoptCallsDelta': 0}
+    assert result['failure']['snap'] == {
+        'submitting': False, 'startDisabled': False, 'label': '开始新的审查',
+        'alert': [{'tag': 'P', 'text': '模拟审计失败'}, {'tag': 'BUTTON', 'text': '重新提交'}],
+        'toolCalls': 2, 'adoptCalls': 1,
+        'announcements': ['审查任务已提交，正在同步工具执行进度。']
+    }
+    assert result['cancel'] == {
+        'snap': {'submitting': False, 'startDisabled': False, 'label': '开始新的审查',
+                 'alert': [], 'toolCalls': 0, 'adoptCalls': 0,
+                 'announcements': ['审查任务已提交，正在同步工具执行进度。',
+                                   '已取消克隆，未创建审查任务。']},
+        'toolCalls': 0
+    }
+    assert result['cloned']['toolCalls'][0] == {
+        'name': 'clone_repository', 'args': {'url': 'https://example.com/repo'}, 'timeout': 180000}
+    assert result['cloned']['toolCalls'][1]['name'] == 'audit_repository'
+    assert result['cloned']['toolCalls'][1]['args'] == {'target': 'C:/cloned'}
+    assert result['cloned']['adoptCalls'] == [
+        {'data': {'audit_id': 'a-2', 'target': 'C:/cloned'}, 'args': {'target': 'C:/cloned'}}
+    ]
+    assert result['cloned']['targetValue'] == 'C:/cloned'
+    assert result['cloned']['snap']['submitting'] is False
+    assert result['cloned']['snap']['startDisabled'] is False
+
+
+def test_ui_jump_stop_audit_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    stop_start = app_js.index('async function stopAudit()')
+    stop_end = app_js.index('\n  function ', stop_start + 1)
+    stop_body = app_js[stop_start:stop_end]
+    assert 'const auditId = state.audit?.audit_id;' in stop_body
+    assert 'if (!auditId || !isActive() || !state.ready || state.stopping) return;' in stop_body
+    assert 'state.stopping = true;' in stop_body
+    assert 'updateControls();' in stop_body
+    assert "const data = await tool('cancel_audit', { audit_id: auditId }, 20000);" in stop_body
+    assert 'state.audit = { ...state.audit, ...data, audit_id: auditId };' in stop_body
+    assert "alertIn('poll-alert', '');" in stop_body
+    assert 'renderAudit();' in stop_body
+    assert "announce('已请求停止审查。');" in stop_body
+    assert 'alertIn(\'poll-alert\', `停止请求失败：${readable(error)}`, () => stopAudit(), \'重试停止\');' in stop_body
+    assert 'finally {' in stop_body
+    assert 'state.stopping = false;' in stop_body
+    assert 'if (state.audit?.audit_id) pollAudit(state.pollEpoch);' in stop_body
+
+    assert "const stop = $('stop-audit');" in app_js
+    assert 'stop.hidden = !isActive();' in app_js
+    assert 'stop.disabled = !state.ready || state.stopping;' in app_js
+    assert "$('stop-audit').addEventListener('click', stopAudit);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('stopAudit', 'state.stopping', 'stop-audit', 'poll-alert',
+                      'cancel_audit', 'pollAudit'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          removeEventListener(type, listener) {
+            const list = this.listeners[type] || [];
+            const i = list.indexOf(listener);
+            if (i >= 0) list.splice(i, 1);
+          },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const toolCalls = [];
+      let toolImpl = () => Promise.resolve({});
+      tool = (name, args, timeout) => { toolCalls.push({name, args, timeout}); return toolImpl(name, args, timeout); };
+      const pollCalls = [];
+      pollAudit = (epoch) => pollCalls.push(epoch);
+      const renderCalls = [];
+      renderAudit = () => renderCalls.push(1);
+
+      // updateControls 下游最小依赖
+      renderJumpNextUnreviewedButton = () => {};
+      exportGroupSummaryDisabled = () => false;
+      exportGroupSummaryTextDisabled = () => false;
+      exportQueueListDisabled = () => false;
+      exportQueueProgressDisabled = () => false;
+      exportReviewNotesDisabled = () => false;
+      exportSeverityProgressDisabled = () => false;
+      groupSummaryExportModeDisabled = () => false;
+      selectedVisibleIssueIds = () => [];
+      issueGroupMode = () => 'flat';
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const runningAudit = {audit_id: 'a-1', root: 'C:/repo', status: 'running', issues: [issue]};
+      state.ready = true;
+      state.audit = runningAudit;
+      state.selectedIssue = '';
+      state.stopping = false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      $('stop-audit').addEventListener('click', stopAudit);
+
+      const stopButton = $('stop-audit');
+      const alertSnap = () => document.getElementById('poll-alert').children.map((c) => ({tag: c.tagName, text: c.textContent}));
+      const snap = () => ({stopping: state.stopping, stopHidden: stopButton.hidden,
+        stopDisabled: stopButton.disabled, alert: alertSnap(),
+        toolCalls: toolCalls.length, pollCalls: pollCalls.length,
+        renderCalls: renderCalls.length, announcements: announcements.slice()});
+
+      updateControls();
+      const beforeJump = snap();
+      const jumpWhileActive = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      let resolveCancel;
+      toolImpl = (name) => name === 'cancel_audit'
+        ? new Promise((resolve) => { resolveCancel = resolve; })
+        : Promise.resolve({});
+      stopButton.listeners.click[0]();
+      const pending = snap();
+      resolveCancel({status: 'cancelled'});
+      return new Promise((resolve) => setTimeout(resolve, 0)).then(() => {
+        const success = {snap: snap(), audit: state.audit, toolCalls: toolCalls.slice(),
+          pollCalls: pollCalls.slice(), renderCalls: renderCalls.slice()};
+
+        const jumpAfterCancel = jumpToNextUnreviewed();
+        const afterCancelJump = snap();
+
+        state.audit = runningAudit;
+        state.stopping = true;
+        updateControls();
+        const callsBeforeGuard = toolCalls.length;
+        const pollsBeforeGuard = pollCalls.length;
+        return stopAudit().then(() => {
+          const guard = {toolCallsDelta: toolCalls.length - callsBeforeGuard,
+            pollCallsDelta: pollCalls.length - pollsBeforeGuard};
+          state.stopping = false;
+          updateControls();
+
+          toolImpl = () => Promise.reject(new Error('模拟停止失败'));
+          return stopAudit().then(() => {
+            const failure = {snap: snap(), pollCalls: pollCalls.slice(), renderCalls: renderCalls.slice()};
+            return {beforeJump, jumpWhileActive, afterJump, pending, success,
+              jumpAfterCancel, afterCancelJump, guard, failure};
+          });
+        });
+      });
+    ''', real_timers=True)
+    initial = {'stopping': False, 'stopHidden': False, 'stopDisabled': False,
+        'alert': [], 'toolCalls': 0, 'pollCalls': 0, 'renderCalls': 0, 'announcements': []}
+    assert result['beforeJump'] == initial
+    assert result['jumpWhileActive'] is False  # isActive() 为真时跳转按钮禁用
+    assert result['afterJump'] == initial  # 跳转前后停止状态完全一致
+    assert result['pending'] == {**initial, 'stopping': True, 'stopDisabled': True, 'toolCalls': 1}
+    assert result['success'] == {
+        'snap': {'stopping': False, 'stopHidden': True, 'stopDisabled': False, 'alert': [],
+                 'toolCalls': 1, 'pollCalls': 1, 'renderCalls': 1,
+                 'announcements': ['已请求停止审查。']},
+        'audit': {'audit_id': 'a-1', 'root': 'C:/repo', 'status': 'cancelled', 'issues': [
+            {'id': 'a' * 32, 'title': 'Finding a', 'severity': 'high', 'review_status': 'unreviewed',
+             'category': 'other', 'rule_id': 'lg.rule.a', 'evidence': [],
+             'locations': [{'path': 'src/a.py', 'line': '11'}]}]},
+        'toolCalls': [{'name': 'cancel_audit', 'args': {'audit_id': 'a-1'}, 'timeout': 20000}],
+        'pollCalls': [0], 'renderCalls': [1]
+    }
+    assert result['jumpAfterCancel'] is True
+    assert result['afterCancelJump'] == result['success']['snap']
+    assert result['guard'] == {'toolCallsDelta': 0, 'pollCallsDelta': 0}
+    assert result['failure'] == {
+        'snap': {'stopping': False, 'stopHidden': False, 'stopDisabled': False,
+                 'alert': [{'tag': 'P', 'text': '停止请求失败：模拟停止失败'},
+                           {'tag': 'BUTTON', 'text': '重试停止'}],
+                 'toolCalls': 2, 'pollCalls': 2, 'renderCalls': 1,
+                 'announcements': ['已请求停止审查。']},
+        'pollCalls': [0, 0], 'renderCalls': [1]
+    }
