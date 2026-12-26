@@ -31546,3 +31546,159 @@ def test_ui_jump_review_history_csv_isolation():
         {'tag': 'BUTTON', 'text': '重试复核历史导出'}]
     assert result['filenames'] == {'a': 'localguard-review-history-audit-1.csv',
                                    'b': 'localguard-review-history-a_b_c.csv'}
+
+
+def test_ui_jump_shortcut_handler_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    panel_start = app_js.index('function issuePanelKeyboardTarget()')
+    panel_end = app_js.index('\n  function ', panel_start + 1)
+    panel_body = app_js[panel_start:panel_end]
+    assert "const active = document.activeElement;" in panel_body
+    assert "if (!active || typeof active.closest !== 'function' || !active.closest('.findings-panel')) return false;" in panel_body
+    assert "const tag = String(active.tagName || '').toLowerCase();" in panel_body
+    assert "return !['input', 'textarea', 'select'].includes(tag) && !active.isContentEditable;" in panel_body
+
+    shortcut_start = app_js.index('function jumpNextUnreviewedShortcutFromEvent(')
+    shortcut_end = app_js.index('\n  function ', shortcut_start + 1)
+    shortcut_body = app_js[shortcut_start:shortcut_end]
+    assert 'if (!event || !event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return false;' in shortcut_body
+    assert "return String(event.key || '').toLowerCase() === 'n';" in shortcut_body
+
+    handler_start = app_js.index('function handleJumpNextUnreviewedShortcut(')
+    handler_end = app_js.index('\n  function ', handler_start + 1)
+    handler_body = app_js[handler_start:handler_end]
+    assert 'if (!jumpNextUnreviewedShortcutFromEvent(event) || !issuePanelKeyboardTarget()) return false;' in handler_body
+    assert 'if (jumpNextUnreviewedDisabled()) return false;' in handler_body
+    assert 'event.preventDefault();' in handler_body
+    assert 'return jumpToNextUnreviewed();' in handler_body
+    assert "document.addEventListener('keydown', handleJumpNextUnreviewedShortcut);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('jumpNextUnreviewedShortcutFromEvent', 'handleJumpNextUnreviewedShortcut',
+                      'issuePanelKeyboardTarget', 'preventDefault', 'keydown', 'ctrlKey', 'shiftKey'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '', isContentEditable: false,
+        dataset: {}, attrs: {}, children: [], listeners: {},
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; this.focusOptions = options; },
+        scrollIntoView() {}
+      });
+      const docListeners = {};
+      globalThis.document = {
+        activeElement: null,
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener(type, listener) { (docListeners[type] ||= []).push(listener); }
+      };
+      const panel = makeElement('div');
+      const makeFocus = (tag, insidePanel) => Object.assign(makeElement(tag), {
+        closest: (sel) => sel === '.findings-panel' && insidePanel ? panel : null
+      });
+      // 复刻启动区 3909 的 keydown 监听注册
+      document.addEventListener('keydown', handleJumpNextUnreviewedShortcut);
+
+      const issueList = [
+        {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]},
+        {id: 'b'.repeat(32), title: 'Finding b', severity: 'low', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.b', evidence: [],
+          locations: [{path: 'src/b.py', line: '22'}]}
+      ];
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: issueList};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const selects = issueList.map((item) => ({dataset: {focusKey: 'select:' + item.id}}));
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? selects : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const realJump = jumpToNextUnreviewed;
+      let jumpCalls = 0;
+      jumpToNextUnreviewed = () => { jumpCalls += 1; return realJump(); };
+      const makeEvent = (overrides = {}) => Object.assign({
+        ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'N',
+        preventDefault() { this.prevented = true; }
+      }, overrides);
+      const snap = () => ({jumpCalls, selected: state.selectedIssue,
+        panelTarget: issuePanelKeyboardTarget()});
+
+      document.activeElement = makeFocus('div', true);
+      const valid = makeEvent();
+      const firstResult = handleJumpNextUnreviewedShortcut(valid);
+      const afterFirst = {result: firstResult, prevented: valid.prevented === true, ...snap()};
+
+      const secondEvent = makeEvent({key: 'n'});
+      const listenerResult = docListeners.keydown[0](secondEvent);
+      const afterListener = {result: listenerResult, prevented: secondEvent.prevented === true, ...snap()};
+
+      const ctrlOnly = makeEvent({shiftKey: false});
+      const badModifiers = {result: handleJumpNextUnreviewedShortcut(ctrlOnly),
+        prevented: ctrlOnly.prevented === true, ...snap()};
+
+      const wrongKey = makeEvent({key: 'M'});
+      const badKey = {result: handleJumpNextUnreviewedShortcut(wrongKey),
+        prevented: wrongKey.prevented === true, ...snap()};
+
+      document.activeElement = makeFocus('input', true);
+      const inputEvent = makeEvent();
+      const inInput = {result: handleJumpNextUnreviewedShortcut(inputEvent),
+        prevented: inputEvent.prevented === true, ...snap()};
+
+      document.activeElement = makeFocus('div', false);
+      const outsideEvent = makeEvent();
+      const outsidePanel = {result: handleJumpNextUnreviewedShortcut(outsideEvent),
+        prevented: outsideEvent.prevented === true, ...snap()};
+
+      document.activeElement = makeFocus('div', true);
+      document.activeElement.isContentEditable = true;
+      const editableEvent = makeEvent();
+      const editable = {result: handleJumpNextUnreviewedShortcut(editableEvent),
+        prevented: editableEvent.prevented === true, ...snap()};
+
+      document.activeElement.isContentEditable = false;
+      state.reviews.set(issueList[0].id, 'confirmed');
+      state.reviews.set(issueList[1].id, 'confirmed');
+      const disabledEvent = makeEvent();
+      const disabled = {result: handleJumpNextUnreviewedShortcut(disabledEvent),
+        prevented: disabledEvent.prevented === true, ...snap()};
+
+      return {afterFirst, afterListener, badModifiers, badKey, inInput,
+        outsidePanel, editable, disabled};
+    ''', real_timers=True)
+    assert result['afterFirst'] == {'result': True, 'prevented': True,
+        'jumpCalls': 1, 'selected': 'a' * 32, 'panelTarget': True}
+    assert result['afterListener'] == {'result': True, 'prevented': True,
+        'jumpCalls': 2, 'selected': 'b' * 32, 'panelTarget': True}
+    unchanged = {'result': False, 'prevented': False, 'jumpCalls': 2,
+                 'selected': 'b' * 32, 'panelTarget': True}
+    assert result['badModifiers'] == unchanged
+    assert result['badKey'] == unchanged
+    assert result['inInput'] == {**unchanged, 'panelTarget': False}
+    assert result['outsidePanel'] == {**unchanged, 'panelTarget': False}
+    assert result['editable'] == {**unchanged, 'panelTarget': False}
+    assert result['disabled'] == unchanged
