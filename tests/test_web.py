@@ -31178,3 +31178,371 @@ def test_ui_jump_button_state_isolation():
     assert result['noIssues'] == {'disabled': True, 'text': '无待复核', 'nextId': None, 'selected': 'a' * 32}
     assert result['clickCalls'] == 1
     assert result['clickResult'] is True
+
+
+def test_ui_jump_severity_progress_csv_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert 'return `localguard-${safeCsvToken(auditId, \'audit\')}-severity-progress.csv`;' in app_js
+    assert "const csvRows = [['severity', 'label', 'reviewed', 'total', 'percent']];" in app_js
+    assert "return '\\ufeff' + severityProgressCsvRows().map(csvLine).join('');" in app_js
+    disabled_start = app_js.index('function exportSeverityProgressDisabled()')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    assert 'return !state.ready || !state.audit?.audit_id || isActive() || !issues().length;' in app_js[disabled_start:disabled_end]
+
+    dl_start = app_js.index('function downloadSeverityProgressCsv(')
+    dl_end = app_js.index('\n  function ', dl_start + 1)
+    dl_body = app_js[dl_start:dl_end]
+    assert 'if (exportSeverityProgressDisabled()) return;' in dl_body
+    assert "const blob = new Blob([severityProgressCsv()], { type: 'text/csv;charset=utf-8' });" in dl_body
+    assert 'const url = URL.createObjectURL(blob);' in dl_body
+    assert 'anchor.download = severityProgressCsvFilename(state.audit.audit_id);' in dl_body
+    assert 'document.body.append(anchor);' in dl_body
+    assert 'anchor.click();' in dl_body
+    assert 'anchor.remove();' in dl_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in dl_body
+    assert "announce('严重度复核进度 CSV 已交给浏览器下载。');" in dl_body
+    assert 'if (button?.focus) button.focus({ preventScroll: true });' in dl_body
+
+    dist_start = app_js.index('function severityDistributionCsvRows(')
+    dist_end = app_js.index('\n  function ', dist_start + 1)
+    dist_body = app_js[dist_start:dist_end]
+    assert "SEVERITY_ORDER.forEach((level) => { buckets[level] = { count: 0, reviewed: 0 }; });" in dist_body
+    assert "if (reviewOf(issue) !== 'unreviewed') bucket.reviewed += 1;" in dist_body
+    assert "const rows = [['severity', 'label', 'count', 'reviewed', 'unreviewed', 'percent']];" in dist_body
+    assert 'bucket.count ? Math.round(bucket.reviewed / bucket.count * 100) : 0' in dist_body
+    assert 'return `localguard-${safeCsvToken(auditId, \'audit\')}-severity-distribution.csv`;' in app_js
+
+    assert "$('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));" in app_js
+    assert "$('export-severity-distribution').addEventListener('click', (event) => downloadSeverityDistributionCsv(event.currentTarget));" in app_js
+    assert "$('export-severity-progress').disabled = exportSeverityProgressDisabled();" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('severityProgressCsv', 'exportSeverityProgressDisabled',
+                      'downloadSeverityProgressCsv', 'severityDistributionCsv',
+                      'Blob', 'revokeObjectURL', 'export-severity-progress'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const blobs = [];
+      globalThis.Blob = class {
+        constructor(parts, options) { this.parts = parts; this.type = options?.type; blobs.push(this); }
+      };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: (blob) => { globalThis.URL.lastBlob = blob; return 'blob:progress'; },
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const issue1 = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const issue2 = {id: 'b'.repeat(32), title: 'Finding b', severity: 'critical', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '22'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]};
+      state.reviews = new Map([[issue2.id, 'confirmed']]);
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        document.getElementById('export-severity-progress').disabled = exportSeverityProgressDisabled();
+        document.getElementById('export-severity-distribution').disabled = exportSeverityProgressDisabled();
+        const select = {dataset: {focusKey: 'select:' + issue1.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      issueSeverityReviewProgress = () => [
+        {severity: 'critical', label: '严重', reviewed: 1, total: 2, percent: 50},
+        {severity: 'high', label: '高危', reviewed: 0, total: 1, percent: 0}
+      ];
+      $('export-severity-progress').addEventListener('click', (event) => downloadSeverityProgressCsv(event.currentTarget));
+
+      const button = document.getElementById('export-severity-progress');
+      renderIssues();
+      const beforeJump = {disabled: button.disabled, blobs: blobs.length, timers: timers.length};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {disabled: button.disabled, blobs: blobs.length, timers: timers.length};
+
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      button.listeners.click[0]({currentTarget: button});
+      const anchor = appended[0];
+      const downloaded = {
+        parts: blobs[0].parts, type: blobs[0].type,
+        href: anchor.href, download: anchor.download, clicked: anchor.clicked,
+        bodyChildren: document.body.children.length,
+        announcements: announcements.slice(),
+        timers: timers.map((t) => t.ms),
+        focused: button.focused
+      };
+      timers[0].fn();
+      const afterTimer = revoked.slice();
+
+      const blobsBeforeGuard = blobs.length;
+      state.audit = null;
+      button.listeners.click[0]({currentTarget: button});
+      const guard = {blobsDelta: blobs.length - blobsBeforeGuard,
+        timers: timers.length, announcements: announcements.slice()};
+
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]};
+      const filenames = {progress: severityProgressCsvFilename('audit-1'),
+        distribution: severityDistributionCsvFilename('audit-1')};
+      const rows = severityProgressCsvRows();
+      const distRows = severityDistributionCsvRows([issue1, issue2]);
+
+      return {beforeJump, jump, afterJump, downloaded, afterTimer, guard, filenames, rows, distRows};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'disabled': False, 'blobs': 0, 'timers': 0}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后导出按钮可用、无导出副作用
+    assert result['downloaded'] == {
+        'parts': ['\ufeffseverity,label,reviewed,total,percent\r\ncritical,严重,1,2,50\r\nhigh,高危,0,1,0\r\n'],
+        'type': 'text/csv;charset=utf-8',
+        'href': 'blob:progress',
+        'download': 'localguard-audit-1-severity-progress.csv',
+        'clicked': True, 'bodyChildren': 0,
+        'announcements': ['严重度复核进度 CSV 已交给浏览器下载。'],
+        'timers': [60000], 'focused': True
+    }
+    assert result['afterTimer'] == ['blob:progress']
+    assert result['guard'] == {'blobsDelta': 0, 'timers': 1,
+                               'announcements': ['严重度复核进度 CSV 已交给浏览器下载。']}
+    assert result['filenames'] == {'progress': 'localguard-audit-1-severity-progress.csv',
+                                   'distribution': 'localguard-audit-1-severity-distribution.csv'}
+    assert result['rows'] == [['severity', 'label', 'reviewed', 'total', 'percent'],
+        ['critical', '严重', 1, 2, 50], ['high', '高危', 0, 1, 0]]
+    assert result['distRows'] == [
+        ['severity', 'label', 'count', 'reviewed', 'unreviewed', 'percent'],
+        ['critical', '严重', 1, 1, 0, 100],
+        ['high', '高危', 1, 0, 1, 0],
+        ['medium', '中危', 0, 0, 0, 0],
+        ['low', '低危', 0, 0, 0, 0],
+        ['info', '提示', 0, 0, 0, 0],
+        ['unknown', '未分级', 0, 0, 0, 0]
+    ]
+
+
+def test_ui_jump_review_history_csv_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    fn_start = app_js.index('function reviewHistoryExportFilename(')
+    fn_end = app_js.index('\n  function ', fn_start + 1)
+    fn_body = app_js[fn_start:fn_end]
+    assert "const safe = text(auditId, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'audit';" in fn_body
+    assert 'return `localguard-review-history-${safe}.csv`;' in fn_body
+
+    exp_start = app_js.index('async function exportReviewHistoryCsv()')
+    exp_end = app_js.index('\n  function ', exp_start + 1)
+    exp_body = app_js[exp_start:exp_end]
+    assert 'if (!state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory) return;' in exp_body
+    assert 'state.exportingReviewHistory = true;' in exp_body
+    assert 'updateControls();' in exp_body
+    assert "alertIn('review-history-alert', '');" in exp_body
+    assert "request(`/api/audits/${encodeURIComponent(auditId)}/review-history/export.csv`" in exp_body
+    assert '{ blob: true });' in exp_body
+    assert "if (!result.blob) throw new ApiError('复核历史 CSV 接口未返回可下载的文件。');" in exp_body
+    assert 'const url = URL.createObjectURL(result.blob);' in exp_body
+    assert 'anchor.download = reviewHistoryExportFilename(auditId);' in exp_body
+    assert 'document.body.append(anchor);' in exp_body
+    assert 'anchor.click();' in exp_body
+    assert 'anchor.remove();' in exp_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in exp_body
+    assert "alertIn('review-history-alert', '复核历史 CSV 已交给浏览器下载。');" in exp_body
+    assert "announce('复核历史 CSV 已开始下载。');" in exp_body
+    assert "alertIn('review-history-alert', readable(error), exportReviewHistoryCsv, '重试复核历史导出');" in exp_body
+    assert 'state.exportingReviewHistory = false;' in exp_body
+
+    assert "$('export-review-history').disabled = !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;" in app_js
+    assert "$('export-review-history').addEventListener('click', exportReviewHistoryCsv);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('exportReviewHistoryCsv', 'exportingReviewHistory', 'review-history-alert',
+                      'reviewHistoryExportFilename', 'Blob', 'URL'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: () => 'blob:hist',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+      const requests = [];
+      let requestImpl = () => { requests.push({path: '/api/audits/audit-1/review-history/export.csv', opts: {blob: true}}); return Promise.resolve({blob: 'BLOB'}); };
+      request = (path, opts) => requestImpl(path, opts);
+
+      const id = 'a'.repeat(32);
+      const issue = {id, title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.exportingReviewHistory = false;
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      // 复刻 updateControls 第 286 行
+      updateControls = () => {
+        document.getElementById('export-review-history').disabled =
+          !state.ready || !state.audit?.audit_id || isActive() || state.exportingReviewHistory;
+      };
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      document.getElementById('export-review-history').addEventListener('click', exportReviewHistoryCsv);
+
+      const button = document.getElementById('export-review-history');
+      const alertEl = document.getElementById('review-history-alert');
+      const snap = () => ({
+        disabled: button.disabled, exporting: state.exportingReviewHistory,
+        requests: requests.length, timers: timers.length,
+        alert: alertEl.children.map((c) => ({tag: c.tagName, text: c.textContent})),
+        announcements: announcements.slice()
+      });
+      updateControls();
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      return exportReviewHistoryCsv().then(() => {
+        const anchor = appended[0];
+        const success = {...snap(), requests: requests.slice(),
+          href: anchor.href, download: anchor.download, clicked: anchor.clicked,
+          bodyChildren: document.body.children.length, timerMs: timers.map((t) => t.ms)};
+        timers[0].fn();
+        const afterTimer = revoked.slice();
+
+        // 守卫：在途导出
+        state.exportingReviewHistory = true;
+        return exportReviewHistoryCsv().then(() => {
+          const guard = {requestsDelta: requests.length - success.requests.length,
+            exporting: state.exportingReviewHistory};
+          state.exportingReviewHistory = false;
+
+          // 失败路径
+          requestImpl = () => Promise.reject(new Error('模拟导出失败'));
+          return exportReviewHistoryCsv().then(() => {
+            const failure = snap();
+            // 无 blob 分支
+            requestImpl = () => Promise.resolve({});
+            return exportReviewHistoryCsv().then(() => {
+              const noBlob = snap();
+              return {beforeJump, jump, afterJump, success, afterTimer, guard, failure, noBlob,
+                filenames: {a: reviewHistoryExportFilename('audit-1'),
+                  b: reviewHistoryExportFilename('a/b c')}};
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    assert result['jump'] is True
+    assert result['beforeJump'] == {'disabled': False, 'exporting': False, 'requests': 0,
+        'timers': 0, 'alert': [], 'announcements': []}
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后导出状态一致
+    assert result['success'] == {
+        'disabled': False, 'exporting': False, 'requests': [
+            {'path': '/api/audits/audit-1/review-history/export.csv', 'opts': {'blob': True}}],
+        'timers': 1, 'alert': [{'tag': 'P', 'text': '复核历史 CSV 已交给浏览器下载。'}],
+        'announcements': ['复核历史 CSV 已开始下载。'],
+        'href': 'blob:hist', 'download': 'localguard-review-history-audit-1.csv',
+        'clicked': True, 'bodyChildren': 0, 'timerMs': [60000]
+    }
+    assert result['afterTimer'] == ['blob:hist']
+    assert result['guard'] == {'requestsDelta': 0, 'exporting': True}
+    assert result['failure']['alert'] == [
+        {'tag': 'P', 'text': '模拟导出失败'}, {'tag': 'BUTTON', 'text': '重试复核历史导出'}]
+    assert result['failure']['exporting'] is False
+    assert result['failure']['disabled'] is False
+    assert result['noBlob']['alert'] == [
+        {'tag': 'P', 'text': '复核历史 CSV 接口未返回可下载的文件。'},
+        {'tag': 'BUTTON', 'text': '重试复核历史导出'}]
+    assert result['filenames'] == {'a': 'localguard-review-history-audit-1.csv',
+                                   'b': 'localguard-review-history-a_b_c.csv'}
