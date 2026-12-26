@@ -31914,3 +31914,473 @@ def test_ui_jump_queue_progress_csv_isolation():
     ]
     assert result['csv'] == '\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n2,5,3,2,1,60\r\n'
     assert result['disabled'] == {'ready': False, 'noAudit': True}
+
+
+def test_ui_jump_compare_csv_export_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    exp_start = app_js.index('async function exportComparisonCsv()')
+    exp_end = app_js.index('\n  async function ', exp_start + 1)
+    exp_body = app_js[exp_start:exp_end]
+    assert 'if (!state.ready || state.exportingCompareCsv || state.comparing) return;' in exp_body
+    assert "if (!base || !current) { alertIn('compare-alert', '请选择基准审计和当前审计。'); return; }" in exp_body
+    assert "if (base === current) { alertIn('compare-alert', '基准审计与当前审计不能相同。'); return; }" in exp_body
+    assert 'state.exportingCompareCsv = true;' in exp_body
+    assert "$('compare-export').disabled = true;" in exp_body
+    assert "alertIn('compare-alert', '');" in exp_body
+    assert 'request(`/api/audits/compare/export?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`' in exp_body
+    assert "{ blob: true });" in exp_body
+    assert "if (!result.blob) throw new ApiError('对比 CSV 接口未返回可下载的文件。');" in exp_body
+    assert 'anchor.download = compareExportFilename(base, current);' in exp_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in exp_body
+    assert "alertIn('compare-alert', '对比 CSV 已交给浏览器下载。');" in exp_body
+    assert "announce('对比 CSV 已开始下载。');" in exp_body
+    assert "alertIn('compare-alert', readable(error), exportComparisonCsv, '重试对比 CSV 导出');" in exp_body
+    assert 'state.exportingCompareCsv = false;' in exp_body
+    assert "$('compare-export').disabled = false;" in exp_body
+
+    filt_start = app_js.index('async function exportFilteredComparisonCsv()')
+    filt_end = app_js.index('\n  async function ', filt_start + 1)
+    filt_body = app_js[filt_start:filt_end]
+    assert 'if (!state.ready || state.exportingFilteredCompareCsv || state.exportingCompareCsv || state.comparing) return;' in filt_body
+    assert 'const items = displayCompareItems();' in filt_body
+    assert 'if (!items.length) return;' in filt_body
+    assert "if (!compareSelectionMatches()) {" in filt_body
+    assert "alertIn('compare-alert', '审计选择已变化，请重新对比');" in filt_body
+    assert 'state.exportingFilteredCompareCsv = true;' in filt_body
+    assert 'updateCompareFilterExport();' in filt_body
+    assert "const result = await request('/api/audits/compare/export', {" in filt_body
+    assert 'base_audit_id: base,' in filt_body
+    assert 'current_audit_id: current,' in filt_body
+    assert 'issue_ids: items.map((item) => item.issue_id),' in filt_body
+    assert 'anchor.download = compareFilteredExportFilename(base, current);' in filt_body
+    assert "alertIn('compare-alert', '筛选对比 CSV 已交给浏览器下载。');" in filt_body
+    assert "announce('筛选对比 CSV 已开始下载。');" in filt_body
+    assert "alertIn('compare-alert', readable(error), exportFilteredComparisonCsv, '重试筛选对比 CSV 导出');" in filt_body
+    assert 'state.exportingFilteredCompareCsv = false;' in filt_body
+
+    fn_start = app_js.index('function compareExportFilename(')
+    fn_end = app_js.index('\n  function ', fn_start + 1)
+    fn_body = app_js[fn_start:fn_end]
+    assert "const safe = (value) => text(value, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 8) || 'audit';" in fn_body
+    assert 'return `localguard-compare-${safe(base)}-${safe(current)}.csv`;' in fn_body
+    fn2_start = app_js.index('function compareFilteredExportFilename(')
+    fn2_end = app_js.index('\n  function ', fn2_start + 1)
+    assert "return compareExportFilename(base, current).replace(/\\.csv$/, '-filtered.csv');" in app_js[fn2_start:fn2_end]
+
+    assert "$('compare-export').addEventListener('click', exportComparisonCsv);" in app_js
+    assert "$('compare-filter-export').addEventListener('click', exportFilteredComparisonCsv);" in app_js
+    assert 'button.disabled = !state.comparison || !state.ready || state.comparing' in app_js
+    assert '|| state.exportingCompareCsv || state.exportingFilteredCompareCsv' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('exportComparisonCsv', 'exportFilteredComparisonCsv',
+                      'exportingCompareCsv', 'exportingFilteredCompareCsv',
+                      'compareExportFilename', 'compareFilteredExportFilename',
+                      'compare-alert', 'Blob', 'revokeObjectURL'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: () => 'blob:cmp',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const requests = [];
+      let requestImpl = (path, options) => { requests.push({path, options}); return Promise.resolve({blob: 'BLOB'}); };
+      request = (path, options) => requestImpl(path, options);
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.selectedIssue = '';
+      state.comparison = {base_audit_id: 'audit-base', current_audit_id: 'audit-current',
+        unchanged: {count: 2, issues: []}};
+      $('compare-base').value = 'audit-base';
+      $('compare-current').value = 'audit-current';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      visibleCompareItems = () => [{issue_id: 'f1'}, {issue_id: 'f2'}];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      const alertSnap = () => document.getElementById('compare-alert').children.map((c) => ({tag: c.tagName, text: c.textContent}));
+      const exportSnap = () => ({exportingCompareCsv: state.exportingCompareCsv,
+        exportingFilteredCompareCsv: state.exportingFilteredCompareCsv,
+        exportDisabled: $('compare-export').disabled,
+        filterExportDisabled: $('compare-filter-export').disabled});
+
+      updateCompareFilterExport();
+      const beforeJump = {...exportSnap(), requests: requests.length, timers: timers.length};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {...exportSnap(), requests: requests.length, timers: timers.length};
+
+      return exportComparisonCsv().then(() => {
+        const anchor = appended[0];
+        const exported = {
+          request: requests[0],
+          download: anchor.download, href: anchor.href, clicked: anchor.clicked,
+          bodyChildren: document.body.children.length,
+          alert: alertSnap(), announcements: announcements.slice(),
+          timers: timers.map((t) => t.ms),
+          exportingCompareCsv: state.exportingCompareCsv,
+          exportDisabled: $('compare-export').disabled
+        };
+        timers[0].fn();
+        const afterTimer = revoked.slice();
+
+        const requestsBeforeGuard = requests.length;
+        state.exportingCompareCsv = true;
+        return exportComparisonCsv().then(() => ({exported, afterTimer, guardDelta: requests.length - requestsBeforeGuard}))
+          .finally(() => { state.exportingCompareCsv = false; });
+      }).then((prev) => {
+        prev.beforeJump = beforeJump;
+        prev.jump = jump;
+        prev.afterJump = afterJump;
+        const requestsBeforeFiltered = requests.length;
+        const timersBeforeFiltered = timers.length;
+        return exportFilteredComparisonCsv().then(() => {
+          const anchor = appended[1];
+          prev.filtered = {
+            request: requests[requestsBeforeFiltered],
+            download: anchor.download, clicked: anchor.clicked,
+            bodyChildren: document.body.children.length,
+            alert: alertSnap(), announcements: announcements.slice(),
+            timers: timers.slice(timersBeforeFiltered).map((t) => t.ms),
+            exportingFilteredCompareCsv: state.exportingFilteredCompareCsv,
+            filterExportDisabled: $('compare-filter-export').disabled
+          };
+          timers[timers.length - 1].fn();
+          prev.afterFilteredTimer = revoked.slice();
+
+          const requestsBeforeMismatch = requests.length;
+          $('compare-base').value = 'other-audit';
+          return exportFilteredComparisonCsv().then(() => {
+            prev.mismatch = {alert: alertSnap(), requestsDelta: requests.length - requestsBeforeMismatch};
+            $('compare-base').value = 'audit-base';
+            requestImpl = (path, options) => { requests.push({path, options}); return Promise.resolve({}); };
+            const requestsBeforeNoBlob = requests.length;
+            return exportComparisonCsv().then(() => {
+              prev.noBlob = {alert: alertSnap(), requestsDelta: requests.length - requestsBeforeNoBlob,
+                exportingCompareCsv: state.exportingCompareCsv, exportDisabled: $('compare-export').disabled};
+              prev.filenames = {
+                base: compareExportFilename('audit-base', 'audit-current'),
+                filtered: compareFilteredExportFilename('audit-base', 'audit-current'),
+                sanitized: compareExportFilename('a/b c', 'x/y z')
+              };
+              return prev;
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'exportingCompareCsv': False, 'exportingFilteredCompareCsv': False,
+        'exportDisabled': False, 'filterExportDisabled': False, 'requests': 0, 'timers': 0}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后对比导出状态完全一致
+    assert result['exported'] == {
+        'request': {'path': '/api/audits/compare/export?base=audit-base&current=audit-current',
+                    'options': {'blob': True}},
+        'download': 'localguard-compare-audit-ba-audit-cu.csv',
+        'href': 'blob:cmp', 'clicked': True, 'bodyChildren': 0,
+        'alert': [{'tag': 'P', 'text': '对比 CSV 已交给浏览器下载。'}],
+        'announcements': ['对比 CSV 已开始下载。'],
+        'timers': [60000], 'exportingCompareCsv': False, 'exportDisabled': False
+    }
+    assert result['afterTimer'] == ['blob:cmp']
+    assert result['guardDelta'] == 0
+    assert result['filtered'] == {
+        'request': {'path': '/api/audits/compare/export',
+                    'options': {'method': 'POST',
+                                'body': {'base_audit_id': 'audit-base', 'current_audit_id': 'audit-current',
+                                         'issue_ids': ['f1', 'f2']},
+                                'blob': True}},
+        'download': 'localguard-compare-audit-ba-audit-cu-filtered.csv',
+        'clicked': True, 'bodyChildren': 0,
+        'alert': [{'tag': 'P', 'text': '筛选对比 CSV 已交给浏览器下载。'}],
+        'announcements': ['对比 CSV 已开始下载。', '筛选对比 CSV 已开始下载。'],
+        'timers': [60000], 'exportingFilteredCompareCsv': False, 'filterExportDisabled': False
+    }
+    assert result['afterFilteredTimer'] == ['blob:cmp', 'blob:cmp']
+    assert result['mismatch'] == {
+        'alert': [{'tag': 'P', 'text': '审计选择已变化，请重新对比'}], 'requestsDelta': 0
+    }
+    assert result['noBlob'] == {
+        'alert': [{'tag': 'P', 'text': '对比 CSV 接口未返回可下载的文件。'},
+                  {'tag': 'BUTTON', 'text': '重试对比 CSV 导出'}],
+        'requestsDelta': 1, 'exportingCompareCsv': False, 'exportDisabled': False
+    }
+    assert result['filenames'] == {
+        'base': 'localguard-compare-audit-ba-audit-cu.csv',
+        'filtered': 'localguard-compare-audit-ba-audit-cu-filtered.csv',
+        'sanitized': 'localguard-compare-a_b_c-x_y_z.csv'
+    }
+
+
+def test_ui_jump_diagnostics_probe_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    elem_start = app_js.index('function diagnosticsElements()')
+    elem_end = app_js.index('\n  function ', elem_start + 1)
+    elem_body = app_js[elem_start:elem_end]
+    for key in ('dataDir', 'database', 'model', 'scanners', 'hint', 'probe'):
+        assert key in elem_body
+    assert "dataDir: $('diag-data-dir'), database: $('diag-database'), model: $('diag-model')," in elem_body
+    assert "scanners: $('diag-scanners'), hint: $('diag-hint'), probe: $('diag-probe')," in elem_body
+
+    apply_start = app_js.index('function applyDiagnostics(')
+    apply_end = app_js.index('\n  async function ', apply_start + 1)
+    apply_body = app_js[apply_start:apply_end]
+    assert 'const view = diagnosticsViewModel(report);' in apply_body
+    assert 'elements.hint.hidden = !view.hint;' in apply_body
+    assert 'if (elements.probe) elements.probe.disabled = false;' in apply_body
+    assert 'return view;' in apply_body
+
+    probe_start = app_js.index('async function probeDiagnostics()')
+    probe_end = app_js.index('\n  function ', probe_start + 1)
+    probe_body = app_js[probe_start:probe_end]
+    assert "const result = $('diag-probe-result');" in probe_body
+    assert "const button = $('diag-probe');" in probe_body
+    assert 'if (!result || !button || button.disabled) return;' in probe_body
+    assert 'button.disabled = true;' in probe_body
+    assert 'result.hidden = false;' in probe_body
+    assert "result.textContent = '正在测试写入权限…';" in probe_body
+    assert "const response = await request('/api/diagnostics/probe-write', { method: 'POST', body: {}, timeout: 15000 });" in probe_body
+    assert 'if (state.diagnostics) {' in probe_body
+    assert 'state.diagnostics.write_status = response.write_status;' in probe_body
+    assert 'if (response.hint) state.diagnostics.writable_hint = response.hint;' in probe_body
+    assert 'applyDiagnostics(state.diagnostics, diagnosticsElements());' in probe_body
+    assert 'if (response.ok) {' in probe_body
+    assert 'result.textContent = `写入测试通过，临时文件已清理：${text(response.created_and_removed, \'未知路径\')}`;' in probe_body
+    assert "const residual = response.residual_path ? `residual_path：${response.residual_path}` : 'residual_path：无残留文件';" in probe_body
+    assert 'result.textContent = `写入测试失败：${text(response.error, \'未知错误\')}；${residual}。${text(response.hint, \'\')}`;' in probe_body
+    assert "state.diagnostics.write_status = 'verified_unwritable';" in probe_body
+    assert 'state.diagnostics.writable_hint = message;' in probe_body
+    assert 'result.textContent = `写入测试失败：${message}`;' in probe_body
+    assert 'button.disabled = false;' in probe_body
+    assert 'announce(result.textContent);' in probe_body
+
+    assert "$('diag-probe').addEventListener('click', probeDiagnostics);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('probeDiagnostics', 'applyDiagnostics', 'diagnosticsElements',
+                      'diag-probe', 'diag-data-dir', 'probe-write', 'state.diagnostics'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const requests = [];
+      let requestImpl = () => Promise.resolve({});
+      request = (path, options) => { requests.push({path, options}); return requestImpl(path, options); };
+
+      $('diag-probe').disabled = true;  // index.html:130 初始禁用
+      $('diag-probe-result').hidden = true;  // index.html:131 初始隐藏
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.diagnostics = null;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      $('diag-probe').addEventListener('click', probeDiagnostics);
+
+      const button = $('diag-probe');
+      const resultEl = $('diag-probe-result');
+      const snap = () => ({diagnostics: state.diagnostics, hidden: resultEl.hidden,
+        text: resultEl.textContent, disabled: button.disabled,
+        requests: requests.length, announcements: announcements.slice()});
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      const elementKeys = Object.keys(diagnosticsElements()).sort();
+      const report = {data_dir: {configured_path: 'C:/data'}, database: {}, model: {}, scanners: {},
+        write_status: 'unknown'};
+      const diagEls = diagnosticsElements();
+      const view = applyDiagnostics(report, diagEls);
+      const applied = {view, dataDir: diagEls.dataDir.textContent, hint: diagEls.hint.textContent,
+        hintHidden: diagEls.hint.hidden, probeDisabled: diagEls.probe.disabled};
+
+      button.disabled = false;
+      let resolveOk;
+      requestImpl = () => new Promise((resolve) => { resolveOk = resolve; });
+      const probePromise = button.listeners.click[0]();
+      const pending = {request: requests[requests.length - 1],
+        disabled: button.disabled, hidden: resultEl.hidden, text: resultEl.textContent};
+      resolveOk({ok: true, created_and_removed: '/tmp/x → removed',
+        write_status: 'verified_writable', hint: '写入权限已通过显式探针验证。'});
+      return probePromise.then(() => {
+        const success = {disabled: button.disabled, hidden: resultEl.hidden,
+          text: resultEl.textContent, diagnostics: state.diagnostics,
+          announcements: announcements.slice()};
+
+        requestImpl = () => Promise.resolve({ok: false, error: '只读', residual_path: '/tmp/left',
+          hint: '请检查目录权限', write_status: 'verified_unwritable'});
+        return probeDiagnostics().then(() => {
+          const failure = {disabled: button.disabled, text: resultEl.textContent,
+            announcements: announcements.slice()};
+
+          requestImpl = () => Promise.resolve({ok: false, error: '只读', write_status: 'verified_unwritable'});
+          return probeDiagnostics().then(() => {
+            const noResidual = resultEl.textContent;
+
+            state.diagnostics = {data_dir: {configured_path: 'C:/data'}, database: {}, model: {},
+              scanners: {}, write_status: 'unknown'};
+            requestImpl = () => Promise.reject(new Error('写入探针超时'));
+            return probeDiagnostics().then(() => {
+              const reject = {writeStatus: state.diagnostics.write_status,
+                writableHint: state.diagnostics.writable_hint,
+                diagHint: $('diag-hint').textContent, diagHintHidden: $('diag-hint').hidden,
+                text: resultEl.textContent, disabled: button.disabled,
+                announcements: announcements.slice()};
+
+              const requestsBeforeGuard = requests.length;
+              const textBeforeGuard = resultEl.textContent;
+              button.disabled = true;
+              return probeDiagnostics().then(() => {
+                const guard = {requestsDelta: requests.length - requestsBeforeGuard,
+                  textUnchanged: resultEl.textContent === textBeforeGuard};
+                return {beforeJump, jump, afterJump, elementKeys, applied, pending, success,
+                  failure, noResidual, reject, guard};
+              });
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'diagnostics': None, 'hidden': True, 'text': '',
+        'disabled': True, 'requests': 0, 'announcements': []}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后诊断态完全一致
+    assert result['elementKeys'] == ['dataDir', 'database', 'hint', 'model', 'probe', 'scanners']
+    assert result['applied'] == {
+        'view': {'dataDir': 'C:/data', 'database': '未知 · 不存在 · integrity=N/A',
+                 'model': '未知 · 未知 · started=false', 'scanners': '可用 无；不可用 无',
+                 'writeStatus': 'unknown',
+                 'hint': '尚未验证写入权限；如果测试失败，请使用系统临时工作库。'},
+        'dataDir': 'C:/data',
+        'hint': '尚未验证写入权限；如果测试失败，请使用系统临时工作库。',
+        'hintHidden': False, 'probeDisabled': False
+    }
+    assert result['pending'] == {
+        'request': {'path': '/api/diagnostics/probe-write',
+                    'options': {'method': 'POST', 'body': {}, 'timeout': 15000}},
+        'disabled': True, 'hidden': False, 'text': '正在测试写入权限…'
+    }
+    assert result['success'] == {
+        'disabled': False, 'hidden': False,
+        'text': '写入测试通过，临时文件已清理：/tmp/x → removed',
+        'diagnostics': None,
+        'announcements': ['写入测试通过，临时文件已清理：/tmp/x → removed']
+    }
+    assert result['failure'] == {
+        'disabled': False,
+        'text': '写入测试失败：只读；residual_path：/tmp/left。请检查目录权限',
+        'announcements': ['写入测试通过，临时文件已清理：/tmp/x → removed',
+                          '写入测试失败：只读；residual_path：/tmp/left。请检查目录权限']
+    }
+    assert result['noResidual'] == '写入测试失败：只读；residual_path：无残留文件。'
+    assert result['reject'] == {
+        'writeStatus': 'verified_unwritable', 'writableHint': '写入探针超时',
+        'diagHint': '写入探针超时', 'diagHintHidden': False,
+        'text': '写入测试失败：写入探针超时', 'disabled': False,
+        'announcements': ['写入测试通过，临时文件已清理：/tmp/x → removed',
+                          '写入测试失败：只读；residual_path：/tmp/left。请检查目录权限',
+                          '写入测试失败：只读；residual_path：无残留文件。',
+                          '写入测试失败：写入探针超时']
+    }
+    assert result['guard'] == {'requestsDelta': 0, 'textUnchanged': True}
