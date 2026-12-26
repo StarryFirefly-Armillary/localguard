@@ -32384,3 +32384,168 @@ def test_ui_jump_diagnostics_probe_isolation():
                           '写入测试失败：写入探针超时']
     }
     assert result['guard'] == {'requestsDelta': 0, 'textUnchanged': True}
+
+
+def test_ui_jump_recent_audits_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert "const TERMINAL = new Set(['completed', 'complete', 'done', 'finished', 'succeeded', 'success', 'failed', 'error', 'cancelled', 'canceled']);" in app_js
+
+    render_start = app_js.index('function renderRecentAudits(')
+    render_end = app_js.index('\n  async function ', render_start + 1)
+    render_body = app_js[render_start:render_end]
+    assert "const select = $('resume-select');" in render_body
+    assert 'const rows = Array.isArray(audits) ? audits : [];' in render_body
+    assert 'select.replaceChildren(...rows.map((item) => {' in render_body
+    assert "option.textContent = recentAuditLabel(item);" in render_body
+    assert "$('resume-row').hidden = rows.length === 0;" in render_body
+    assert 'state.compareAudits = rows;' in render_body
+    assert "if (rows.some((item) => text(item.audit_id) === previousResume)) select.value = previousResume;" in render_body
+    assert "$('compare-run').disabled = rows.length < 2 || !state.ready;" in render_body
+
+    load_start = app_js.index('async function loadRecentAudits(')
+    load_end = app_js.index('\n  function ', load_start + 1)
+    load_body = app_js[load_start:load_end]
+    assert 'async function loadRecentAudits({ autoResume = true } = {}) {' in load_body
+    assert 'if (!state.ready) return;' in load_body
+    assert "const data = await tool('list_audits', { limit: 20 }, 20000);" in load_body
+    assert 'const audits = data.audits || [];' in load_body
+    assert 'renderRecentAudits(audits);' in load_body
+    assert 'if (autoResume && !state.audit && audits.length) {' in load_body
+    assert "const active = audits.find((a) => !TERMINAL.has(String(a.status || '').toLowerCase())) || audits[0];" in load_body
+    assert 'if (active?.audit_id) {' in load_body
+    assert 'adoptAudit({ audit_id: active.audit_id, status: active.status, target: active.target });' in load_body
+    assert "$('resume-row').hidden = true;" in load_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('loadRecentAudits', 'renderRecentAudits', 'list_audits',
+                      'resume-row', 'resume-select', 'compareAudits', 'adoptAudit', 'TERMINAL'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          cloneNode() { const copy = makeElement(this.tag); copy.value = this.value; copy.textContent = this.textContent; return copy; },
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+
+      const toolCalls = [];
+      let toolImpl = () => Promise.resolve({audits: []});
+      tool = (name, args, timeout) => { toolCalls.push({name, args, timeout}); return toolImpl(name, args, timeout); };
+      const adoptCalls = [];
+      adoptAudit = (data) => { adoptCalls.push(data); state.audit = data; };
+      resetCompareFilters = () => {};
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const currentAudit = {audit_id: 'current', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.ready = true;
+      state.audit = currentAudit;
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      $('resume-row').hidden = false;
+      const audits = [{audit_id: 'a-1', status: 'completed', target: 'r1'},
+                      {audit_id: 'a-2', status: 'running', target: 'r2'}];
+      toolImpl = () => Promise.resolve({audits});
+
+      const snap = () => ({audit: state.audit, toolCalls: toolCalls.length,
+        adoptCalls: adoptCalls.length, resumeHidden: $('resume-row').hidden});
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      return loadRecentAudits({autoResume: false}).then(() => {
+        const noResume = {
+          toolCall: toolCalls[0],
+          audit: state.audit,
+          compareAudits: state.compareAudits,
+          resumeOptions: $('resume-select').children.map((o) => o.value),
+          resumeLabels: $('resume-select').children.map((o) => o.textContent),
+          resumeHidden: $('resume-row').hidden,
+          base: $('compare-base').value, current: $('compare-current').value,
+          compareRunDisabled: $('compare-run').disabled,
+          adoptCalls: adoptCalls.slice()
+        };
+
+        state.audit = null;
+        return loadRecentAudits().then(() => {
+          const autoResume = {adoptCalls: adoptCalls.slice(), audit: state.audit};
+
+          state.audit = currentAudit;
+          adoptCalls.length = 0;
+          return loadRecentAudits().then(() => {
+            const withAudit = {adoptCalls: adoptCalls.slice(), audit: state.audit};
+
+            toolImpl = () => Promise.reject(new Error('history offline'));
+            $('resume-row').hidden = false;
+            return loadRecentAudits().then(() => {
+              const failed = {resumeHidden: $('resume-row').hidden,
+                adoptCalls: adoptCalls.slice(), toolCalls: toolCalls.length};
+              return {beforeJump, jump, afterJump, noResume, autoResume, withAudit, failed};
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'audit': {'audit_id': 'current', 'root': 'C:/repo', 'status': 'completed',
+        'issues': [{'id': 'a' * 32, 'title': 'Finding a', 'severity': 'high', 'review_status': 'unreviewed',
+                    'category': 'other', 'rule_id': 'lg.rule.a', 'evidence': [],
+                    'locations': [{'path': 'src/a.py', 'line': '11'}]}]},
+        'toolCalls': 0, 'adoptCalls': 0, 'resumeHidden': False}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后最近审计状态完全一致
+    assert result['noResume'] == {
+        'toolCall': {'name': 'list_audits', 'args': {'limit': 20}, 'timeout': 20000},
+        'audit': result['beforeJump']['audit'],
+        'compareAudits': [{'audit_id': 'a-1', 'status': 'completed', 'target': 'r1'},
+                          {'audit_id': 'a-2', 'status': 'running', 'target': 'r2'}],
+        'resumeOptions': ['a-1', 'a-2'],
+        'resumeLabels': ['completed · r1 · a-1', 'running · r2 · a-2'],
+        'resumeHidden': False, 'base': 'a-2', 'current': 'a-1',
+        'compareRunDisabled': False, 'adoptCalls': []
+    }
+    assert result['autoResume'] == {
+        'adoptCalls': [{'audit_id': 'a-2', 'status': 'running', 'target': 'r2'}],
+        'audit': {'audit_id': 'a-2', 'status': 'running', 'target': 'r2'}
+    }
+    assert result['withAudit'] == {'adoptCalls': [], 'audit': result['beforeJump']['audit']}
+    assert result['failed'] == {'resumeHidden': True, 'adoptCalls': [], 'toolCalls': 4}
