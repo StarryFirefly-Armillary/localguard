@@ -31702,3 +31702,215 @@ def test_ui_jump_shortcut_handler_isolation():
     assert result['outsidePanel'] == {**unchanged, 'panelTarget': False}
     assert result['editable'] == {**unchanged, 'panelTarget': False}
     assert result['disabled'] == unchanged
+
+
+def test_ui_jump_queue_progress_csv_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    fn_start = app_js.index('function queueProgressCsvFilename(')
+    fn_end = app_js.index('\n  function ', fn_start + 1)
+    assert "return `localguard-${safeCsvToken(auditId, 'audit')}-queue-progress.csv`;" in app_js[fn_start:fn_end]
+
+    rows_start = app_js.index('function queueProgressCsvRows(')
+    rows_end = app_js.index('\n  function ', rows_start + 1)
+    rows_body = app_js[rows_start:rows_end]
+    assert "function queueProgressCsvRows(progress = issueQueueProgress()) {" in rows_body
+    assert "['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent']," in rows_body
+    assert '[progress.unreviewed, progress.total, progress.reviewed, progress.confirmed,' in rows_body
+    assert 'progress.falsePositive, progress.percent]' in rows_body
+
+    csv_start = app_js.index('function queueProgressCsv()')
+    csv_end = app_js.index('\n  function ', csv_start + 1)
+    assert "return '\\ufeff' + queueProgressCsvRows().map(csvLine).join('');" in app_js[csv_start:csv_end]
+
+    disabled_start = app_js.index('function exportQueueProgressDisabled()')
+    disabled_end = app_js.index('\n  function ', disabled_start + 1)
+    assert 'return !state.ready || !state.audit?.audit_id || isActive() || !issues().length;' in app_js[disabled_start:disabled_end]
+
+    dl_start = app_js.index('function downloadQueueProgressCsv(')
+    dl_end = app_js.index('\n  function ', dl_start + 1)
+    dl_body = app_js[dl_start:dl_end]
+    assert 'if (exportQueueProgressDisabled()) return;' in dl_body
+    assert "const blob = new Blob([queueProgressCsv()], { type: 'text/csv;charset=utf-8' });" in dl_body
+    assert 'const url = URL.createObjectURL(blob);' in dl_body
+    assert 'anchor.download = queueProgressCsvFilename(state.audit.audit_id);' in dl_body
+    assert 'document.body.append(anchor);' in dl_body
+    assert 'anchor.click();' in dl_body
+    assert 'anchor.remove();' in dl_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in dl_body
+    assert "announce('复核队列进度 CSV 已交给浏览器下载。');" in dl_body
+    assert 'if (button?.focus) button.focus({ preventScroll: true });' in dl_body
+
+    sc_start = app_js.index('function handleIssueQueueProgressShortcut(')
+    sc_end = app_js.index('\n  function ', sc_start + 1)
+    sc_body = app_js[sc_start:sc_end]
+    assert 'if (!queueProgressShortcutFromEvent(event) || !issuePanelKeyboardTarget()) return false;' in sc_body
+    assert 'if (exportQueueProgressDisabled()) return false;' in sc_body
+    assert 'event.preventDefault();' in sc_body
+    assert "const button = $('export-queue-progress');" in sc_body
+    assert 'downloadQueueProgressCsv(button || undefined);' in sc_body
+    assert 'return true;' in sc_body
+
+    assert "$('export-queue-progress').disabled = exportQueueProgressDisabled();" in app_js
+    assert "$('export-queue-progress').addEventListener('click', (event) => downloadQueueProgressCsv(event.currentTarget));" in app_js
+    assert "document.addEventListener('keydown', handleIssueQueueProgressShortcut);" in app_js
+    assert "const exportQueueProgressButton = $('export-queue-progress');" in app_js
+    assert 'if (exportQueueProgressButton) exportQueueProgressButton.disabled = exportQueueProgressDisabled();' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('queueProgressCsv', 'exportQueueProgressDisabled',
+                      'downloadQueueProgressCsv', 'handleIssueQueueProgressShortcut',
+                      'Blob', 'revokeObjectURL', 'export-queue-progress'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const blobs = [];
+      globalThis.Blob = class {
+        constructor(parts, options) { this.parts = parts; this.type = options?.type; blobs.push(this); }
+      };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: (blob) => { globalThis.URL.lastBlob = blob; return 'blob:queue-progress'; },
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const issue1 = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const issue2 = {id: 'b'.repeat(32), title: 'Finding b', severity: 'critical', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '22'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]};
+      state.reviews = new Map([[issue2.id, 'confirmed']]);
+      state.selectedIssue = '';
+      isActive = () => false;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        document.getElementById('export-queue-progress').disabled = exportQueueProgressDisabled();
+        const select = {dataset: {focusKey: 'select:' + issue1.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      issueQueueProgress = () => ({unreviewed: 2, total: 5, reviewed: 3,
+        confirmed: 2, falsePositive: 1, percent: 60});
+      $('export-queue-progress').addEventListener('click', (event) => downloadQueueProgressCsv(event.currentTarget));
+
+      const button = document.getElementById('export-queue-progress');
+      renderIssues();
+      const beforeJump = {disabled: button.disabled, exportingCsv: state.exportingCsv,
+        blobs: blobs.length, timers: timers.length};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {disabled: button.disabled, exportingCsv: state.exportingCsv,
+        blobs: blobs.length, timers: timers.length};
+
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      button.listeners.click[0]({currentTarget: button});
+      const anchor = appended[0];
+      const downloaded = {
+        parts: blobs[0].parts, type: blobs[0].type,
+        href: anchor.href, download: anchor.download, clicked: anchor.clicked,
+        bodyChildren: document.body.children.length,
+        announcements: announcements.slice(),
+        timers: timers.map((t) => t.ms),
+        focused: button.focused
+      };
+      timers[0].fn();
+      const afterTimer = revoked.slice();
+
+      const blobsBeforeGuard = blobs.length;
+      const timersBeforeGuard = timers.length;
+      state.audit = null;
+      button.listeners.click[0]({currentTarget: button});
+      const guard = {blobsDelta: blobs.length - blobsBeforeGuard,
+        timersDelta: timers.length - timersBeforeGuard,
+        announcementsDelta: announcements.length - downloaded.announcements.length};
+
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]};
+      document.activeElement = {tagName: 'DIV', isContentEditable: false,
+        closest: (sel) => sel === '.findings-panel' ? {} : null};
+      const shortEvent = {ctrlKey: true, shiftKey: true, altKey: false, metaKey: false, key: 'Q',
+        prevented: false, preventDefault() { this.prevented = true; }};
+      const shortcut = {result: handleIssueQueueProgressShortcut(shortEvent),
+        prevented: shortEvent.prevented,
+        blobsDelta: blobs.length - blobsBeforeGuard,
+        timersDelta: timers.length - timersBeforeGuard};
+      timers[timers.length - 1].fn();
+      const afterShortcutTimer = revoked.slice();
+
+      const filenames = {base: queueProgressCsvFilename('audit-1'),
+        sanitized: queueProgressCsvFilename('a/b c')};
+      const rows = queueProgressCsvRows();
+      const csv = queueProgressCsv();
+      const disabled = {ready: exportQueueProgressDisabled(),
+        noAudit: (state.audit = null, exportQueueProgressDisabled())};
+
+      return {beforeJump, jump, afterJump, downloaded, afterTimer, guard, shortcut,
+        afterShortcutTimer, filenames, rows, csv, disabled};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'disabled': False, 'exportingCsv': False, 'blobs': 0, 'timers': 0}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后导出按钮可用、无导出副作用
+    assert result['downloaded'] == {
+        'parts': ['\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n2,5,3,2,1,60\r\n'],
+        'type': 'text/csv;charset=utf-8',
+        'href': 'blob:queue-progress',
+        'download': 'localguard-audit-1-queue-progress.csv',
+        'clicked': True, 'bodyChildren': 0,
+        'announcements': ['复核队列进度 CSV 已交给浏览器下载。'],
+        'timers': [60000], 'focused': True
+    }
+    assert result['afterTimer'] == ['blob:queue-progress']
+    assert result['guard'] == {'blobsDelta': 0, 'timersDelta': 0, 'announcementsDelta': 0}
+    assert result['shortcut'] == {'result': True, 'prevented': True, 'blobsDelta': 1, 'timersDelta': 1}
+    assert result['afterShortcutTimer'] == ['blob:queue-progress', 'blob:queue-progress']
+    assert result['filenames'] == {'base': 'localguard-audit-1-queue-progress.csv',
+                                   'sanitized': 'localguard-a_b_c-queue-progress.csv'}
+    assert result['rows'] == [
+        ['unreviewed', 'total', 'reviewed', 'confirmed', 'false_positive', 'percent'],
+        [2, 5, 3, 2, 1, 60]
+    ]
+    assert result['csv'] == '\ufeffunreviewed,total,reviewed,confirmed,false_positive,percent\r\n2,5,3,2,1,60\r\n'
+    assert result['disabled'] == {'ready': False, 'noAudit': True}
