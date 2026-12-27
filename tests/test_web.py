@@ -33317,3 +33317,332 @@ def test_ui_jump_unreviewed_only_isolation():
     assert result['queueStatus'] == '复核队列进度：待复核 1 / 总数 2，已确认 1，误报 0，仅看待复核'
     assert result['filteredVisible'] == 1
     assert result['afterAdopt'] == result['beforeJump']
+
+
+def test_ui_jump_issue_sort_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    from_start = app_js.index('function issueSortModeFromValue(')
+    sort_end = app_js.index('\n  function issueGroupModeFromValue(', from_start + 1)
+    sort_body = app_js[from_start:sort_end]
+    assert "return ['risk', 'file', 'severity', 'review_status', 'rule'].includes(value) ? value : 'risk';" in sort_body
+    assert 'return issueSortModeFromValue(state.issueSort);' in sort_body
+    assert 'function sortIssuesByMode(items, mode = issueSortMode()) {' in sort_body
+    assert 'const modeValue = issueSortModeFromValue(mode);' in sort_body
+    assert "if (modeValue === 'risk') return items.slice();" in sort_body
+    assert "const reviewOrder = ['unreviewed', 'confirmed', 'false_positive'];" in sort_body
+    assert 'const lineOf = (issue) => Number(firstValidIssueLocation(issue)?.line) || 0;' in sort_body
+    assert "if (modeValue === 'file') return [issueGroupPath(issue), lineOf(issue)];" in sort_body
+    assert "if (modeValue === 'severity') return [SEVERITY_ORDER.indexOf(severity(issue))];" in sort_body
+    assert "if (modeValue === 'review_status') return [reviewOrder.indexOf(reviewOf(issue))];" in sort_body
+    assert 'return [issueIdentity(issue).rule_id];' in sort_body
+    assert 'if (typeof value === \'number\' && typeof other === \'number\') return value - other;' in sort_body
+    assert "return String(value).localeCompare(String(other), 'zh-CN');" in sort_body
+    assert 'return (keys.find((result) => result !== 0) || 0) || left.index - right.index;' in sort_body
+
+    assert 'const filtered = sortIssuesByMode(reviewProgressIssues());' in app_js
+    assert "state.issueSort = 'risk';" in app_js[app_js.index('function restoreIssueFilterState(saved)'):app_js.index('function clearIssueFilters()')]
+    assert 'state.issueSort = issueSortModeFromValue(event.target.value);' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('issueSortMode', 'sortIssuesByMode', 'state.issueSort', 'issue-sort'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const copyStatuses = [];
+      setIssueCopyStatus = (msg) => copyStatuses.push(msg);
+      const ids = (list) => list.map((item) => item.id);
+
+      // reviewProgressIssues / renderIssues / adoptAudit 下游最小依赖
+      const items = [
+        {id: '1', title: 'i1', severity: 'high', review_status: 'unreviewed', rule_id: 'lg.rule.b',
+         locations: [{path: 'src/b.py', line: '20'}], evidence: []},
+        {id: '2', title: 'i2', severity: 'critical', review_status: 'confirmed', rule_id: 'lg.rule.a',
+         locations: [{path: 'src/a.py', line: '10'}], evidence: []},
+        {id: '3', title: 'i3', severity: 'low', review_status: 'false_positive', rule_id: 'lg.rule.c',
+         locations: [{path: 'src/a.py', line: '2'}], evidence: []},
+        {id: '4', title: 'i4', severity: 'medium', review_status: 'unreviewed', rule_id: 'lg.rule.a',
+         locations: [{path: 'src/a.py', line: '10'}], evidence: []}
+      ];
+      reviewProgressIssues = () => items;
+      issues = () => items;
+      renderIssues = () => {
+        const selects = items.map((item) => ({dataset: {focusKey: 'select:' + item.id}}));
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? selects : [];
+      };
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      setIssueGroupSummaryText = () => {};
+      renderSeverityFilterButtons = () => {};
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: items};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.issueSort = 'risk';
+
+      const snap = () => ({issueSort: state.issueSort, mode: issueSortMode(),
+        visible: ids(visibleIssues()), sorted: ids(sortIssuesByMode(items))});
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      const modes = {};
+      for (const mode of ['file', 'severity', 'review_status', 'rule', 'invalid']) {
+        state.issueSort = mode;
+        modes[mode] = {mode: issueSortMode(), sorted: ids(sortIssuesByMode(items)),
+          visible: ids(visibleIssues())};
+      }
+      const explicitInvalid = ids(sortIssuesByMode(items, 'invalid'));
+
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: items}, null);
+      const afterAdopt = snap();
+
+      return {beforeJump, jump, afterJump, modes, explicitInvalid, afterAdopt, copyStatuses};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'issueSort': 'risk', 'mode': 'risk',
+        'visible': ['1', '2', '3', '4'], 'sorted': ['1', '2', '3', '4']}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后排序状态完全一致
+    assert result['modes'] == {
+        'file': {'mode': 'file', 'sorted': ['3', '2', '4', '1'], 'visible': ['3', '2', '4', '1']},
+        'severity': {'mode': 'severity', 'sorted': ['2', '1', '4', '3'], 'visible': ['2', '1', '4', '3']},
+        'review_status': {'mode': 'review_status', 'sorted': ['1', '4', '2', '3'], 'visible': ['1', '4', '2', '3']},
+        'rule': {'mode': 'rule', 'sorted': ['2', '4', '1', '3'], 'visible': ['2', '4', '1', '3']},
+        'invalid': {'mode': 'risk', 'sorted': ['1', '2', '3', '4'], 'visible': ['1', '2', '3', '4']}
+    }
+    assert result['explicitInvalid'] == ['1', '2', '3', '4']
+    assert result['afterAdopt'] == result['beforeJump']
+
+
+def test_ui_jump_group_summary_text_csv_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    fn_start = app_js.index('function groupSummaryTextCsvFilename(')
+    fn_end = app_js.index('\n  function groupSummaryTextCsvRows(', fn_start + 1)
+    assert 'function groupSummaryTextCsvFilename(auditId = state.audit?.audit_id) {' in app_js[fn_start:fn_end]
+    assert 'return `localguard-${safeCsvToken(auditId, \'audit\')}-group-summary.csv`;' in app_js[fn_start:fn_end]
+
+    rows_start = app_js.index('function groupSummaryTextCsvRows(')
+    rows_end = app_js.index('\n  function ', rows_start + 1)
+    assert "return [['summary'], [state.groupSummaryText]];" in app_js[rows_start:rows_end]
+
+    csv_start = app_js.index('function groupSummaryTextCsv()')
+    csv_end = app_js.index('\n  function ', csv_start + 1)
+    assert "return '\\ufeff' + groupSummaryTextCsvRows().map(csvLine).join('');" in app_js[csv_start:csv_end]
+
+    dis_start = app_js.index('function exportGroupSummaryTextDisabled()')
+    dis_end = app_js.index('\n  function ', dis_start + 1)
+    dis_body = app_js[dis_start:dis_end]
+    assert 'return !state.ready || !state.audit?.audit_id || isActive()' in dis_body
+    assert '|| !text(state.groupSummaryText).trim();' in dis_body
+
+    dl_start = app_js.index('function downloadGroupSummaryTextCsv(')
+    dl_end = app_js.index('\n  function ', dl_start + 1)
+    dl_body = app_js[dl_start:dl_end]
+    assert 'if (exportGroupSummaryTextDisabled()) return;' in dl_body
+    assert "const blob = new Blob([groupSummaryTextCsv()], { type: 'text/csv;charset=utf-8' });" in dl_body
+    assert 'const url = URL.createObjectURL(blob);' in dl_body
+    assert 'anchor.download = groupSummaryTextCsvFilename(state.audit?.audit_id);' in dl_body
+    assert 'document.body.append(anchor);' in dl_body
+    assert 'anchor.click();' in dl_body
+    assert 'anchor.remove();' in dl_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in dl_body
+    assert "announce('分组摘要文本 CSV 已交给浏览器下载。');" in dl_body
+    assert 'if (button?.focus) button.focus({ preventScroll: true });' in dl_body
+
+    assert "$('export-group-summary-text').disabled = exportGroupSummaryTextDisabled();" in app_js
+    assert "$('export-group-summary-text').addEventListener('click', (event) => downloadGroupSummaryTextCsv(event.currentTarget));" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('groupSummaryTextCsv', 'exportGroupSummaryTextDisabled',
+                      'downloadGroupSummaryTextCsv', 'group-summary.csv',
+                      'groupSummaryText', 'Blob', 'revokeObjectURL'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const blobs = [];
+      globalThis.Blob = class {
+        constructor(parts, options) { this.parts = parts; this.type = options?.type; blobs.push(this); }
+      };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: () => 'blob:summary',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.groupSummaryText = '';
+      state.selectedIssue = '';
+      let active = false;
+      isActive = () => active;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        document.getElementById('export-group-summary-text').disabled = exportGroupSummaryTextDisabled();
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      $('export-group-summary-text').addEventListener('click', (event) => downloadGroupSummaryTextCsv(event.currentTarget));
+
+      const button = document.getElementById('export-group-summary-text');
+      renderIssues();
+      const beforeJump = {disabled: button.disabled, summary: state.groupSummaryText,
+        blobs: blobs.length, timers: timers.length};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {disabled: button.disabled, summary: state.groupSummaryText,
+        blobs: blobs.length, timers: timers.length};
+
+      state.groupSummaryText = '规则 A：3 条问题';
+      renderIssues();
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      button.listeners.click[0]({currentTarget: button});
+      const anchor = appended[0];
+      const downloaded = {
+        disabledBefore: beforeJump.disabled,
+        parts: blobs[0].parts, type: blobs[0].type,
+        href: anchor.href, download: anchor.download, clicked: anchor.clicked,
+        bodyChildren: document.body.children.length,
+        announcements: announcements.slice(),
+        timers: timers.map((t) => t.ms),
+        focused: button.focused
+      };
+      timers[0].fn();
+      const afterTimer = revoked.slice();
+
+      const blobsBeforeGuard = blobs.length;
+      const timersBeforeGuard = timers.length;
+      state.audit = null;
+      button.listeners.click[0]({currentTarget: button});
+      const guard = {blobsDelta: blobs.length - blobsBeforeGuard,
+        timersDelta: timers.length - timersBeforeGuard,
+        announcementsDelta: announcements.length - downloaded.announcements.length};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+
+      const disabled = {
+        readyFalse: (state.ready = false, exportGroupSummaryTextDisabled()),
+        noAudit: (state.ready = true, state.audit = null, exportGroupSummaryTextDisabled()),
+        active: (state.audit = {audit_id: 'audit-1', status: 'completed', issues: [issue]},
+          active = true, exportGroupSummaryTextDisabled()),
+        blank: (active = false, state.groupSummaryText = '   ', exportGroupSummaryTextDisabled()),
+        valid: (state.groupSummaryText = '规则 A：3 条问题', exportGroupSummaryTextDisabled())
+      };
+      const filenames = {
+        defaultAudit: groupSummaryTextCsvFilename(),
+        sanitized: groupSummaryTextCsvFilename('a/b c')
+      };
+      const rows = groupSummaryTextCsvRows();
+      const csv = groupSummaryTextCsv();
+
+      return {beforeJump, jump, afterJump, downloaded, afterTimer, guard, disabled,
+        filenames, rows, csv};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'disabled': True, 'summary': '', 'blobs': 0, 'timers': 0}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后导出按钮禁用且零副作用
+    assert result['downloaded'] == {
+        'disabledBefore': True,
+        'parts': ['\ufeffsummary\r\n规则 A：3 条问题\r\n'],
+        'type': 'text/csv;charset=utf-8',
+        'href': 'blob:summary',
+        'download': 'localguard-audit-1-group-summary.csv',
+        'clicked': True, 'bodyChildren': 0,
+        'announcements': ['分组摘要文本 CSV 已交给浏览器下载。'],
+        'timers': [60000], 'focused': True
+    }
+    assert result['afterTimer'] == ['blob:summary']
+    assert result['guard'] == {'blobsDelta': 0, 'timersDelta': 0, 'announcementsDelta': 0}
+    assert result['disabled'] == {'readyFalse': True, 'noAudit': True, 'active': True,
+                                  'blank': True, 'valid': False}
+    assert result['filenames'] == {'defaultAudit': 'localguard-audit-1-group-summary.csv',
+                                   'sanitized': 'localguard-a_b_c-group-summary.csv'}
+    assert result['rows'] == [['summary'], ['规则 A：3 条问题']]
+    assert result['csv'] == '\ufeffsummary\r\n规则 A：3 条问题\r\n'
