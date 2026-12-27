@@ -33156,3 +33156,164 @@ def test_ui_jump_audit_polling_isolation():
                            {'tag': 'BUTTON', 'text': '重新获取状态'}]},
         'updateControlsCalls': 1
     }
+
+
+def test_ui_jump_unreviewed_only_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    set_start = app_js.index('function setUnreviewedOnly(')
+    set_end = app_js.index('\n  function ', set_start + 1)
+    set_body = app_js[set_start:set_end]
+    assert 'state.unreviewedOnly = value === true;' in set_body
+    assert 'resetJumpSkipCount();' in set_body
+    assert "const control = $('unreviewed-only');" in set_body
+    assert 'if (control) control.checked = state.unreviewedOnly;' in set_body
+
+    rest_start = app_js.index('function restoreIssueFilterState(saved)')
+    rest_end = app_js.index('\n  function ', rest_start + 1)
+    rest_body = app_js[rest_start:rest_end]
+    assert "state.severity = 'all';" in rest_body
+    assert "setFilterSelectValue('issue-sort', 'risk');" in rest_body
+    assert "state.issueSort = 'risk';" in rest_body
+    assert 'setUnreviewedOnly(false);' in rest_body
+    assert 'renderSeverityFilterButtons();' in rest_body
+    assert 'setUnreviewedOnly(saved.unreviewedOnly);' in rest_body
+
+    adopt_start = app_js.index('function adoptAudit(')
+    adopt_body = app_js[adopt_start:app_js.index('\n  function ', adopt_start + 1)]
+    assert 'setUnreviewedOnly(false);' in adopt_body
+    assert 'restoreIssueFilterState(savedFilterState);' in adopt_body
+    assert 'state.unreviewedOnly' in app_js[app_js.index('function visibleIssues()'):app_js.index('function visibleIssueLocations()')]
+    assert "(state.unreviewedOnly ? '，仅看待复核' : '')" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('setUnreviewedOnly', 'state.unreviewedOnly', 'unreviewed-only', 'resetJumpSkipCount'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const copyStatuses = [];
+      setIssueCopyStatus = (msg) => copyStatuses.push(msg);
+
+      // restoreIssueFilterState / adoptAudit 下游最小依赖
+      setFilterSelectValue = () => {};
+      applyIssueSearchValue = () => {};
+      setIssueGroupSummaryText = () => {};
+      renderSeverityFilterButtons = () => {};
+      sortIssuesByMode = (items) => items;
+      reviewProgressIssues = () => state.audit?.issues || [];
+      clearIssueFilterState = () => {};
+      loadIssueGroupState = () => null;
+      loadIssueFilterState = () => null;
+      resetPreview = () => {};
+      renderAudit = () => {};
+      renderAuditReviewHistory = () => {};
+      resetLogs = () => {};
+      startLogPolling = () => {};
+      pollAudit = () => {};
+      loadReviewSummary = () => {};
+
+      const issue1 = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const issue2 = {id: 'b'.repeat(32), title: 'Finding b', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.b', evidence: [],
+        locations: [{path: 'src/b.py', line: '22'}]};
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]};
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.unreviewedOnly = false;
+      setUnreviewedOnly(false);
+      renderIssues = () => {
+        const selects = [issue1, issue2].map((item) => ({dataset: {focusKey: 'select:' + item.id}}));
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? selects : [];
+      };
+
+      const control = document.getElementById('unreviewed-only');
+      const snap = () => ({unreviewedOnly: state.unreviewedOnly, checked: control.checked,
+        visible: visibleIssues().length, filters: issueFilters()});
+      const beforeJump = snap();
+      const jump = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      const jumpSkipBefore = copyStatuses.length;
+      jumpToNextUnreviewed();  // 第一次跳转后游标在 a，第二次跳转将跳到 b 并累计 jumpSkipCount=1
+      const skipMessage = copyStatuses[copyStatuses.length - 1];
+      setUnreviewedOnly(true);
+      const enabled = {snap: snap(), resetCall: copyStatuses.length - jumpSkipBefore};
+      jumpToNextUnreviewed();  // 复位后第一次跳转：jumpSkipCount 1（未复位则为 2）
+      jumpToNextUnreviewed();  // 复位后第二次跳转：jumpSkipCount 2（未复位则为 3）
+      const afterResetJump = copyStatuses[copyStatuses.length - 1];
+      setUnreviewedOnly(false);
+      const disabled = snap();
+
+      const saved = {severity: 'high', review: 'all', triage: 'all', rule_id: 'all',
+        scanner: 'all', search: '', title_search: '', sort: 'risk', groupSummary: '',
+        unreviewedOnly: true, mode: 'flat'};
+      restoreIssueFilterState(saved);
+      const restored = snap();
+      restoreIssueFilterState(null);
+      const restoredDefault = snap();
+
+      setUnreviewedOnly(true);
+      state.reviews.set(issue1.id, 'confirmed');
+      renderIssueQueueProgress();
+      const queueLabel = document.getElementById('issue-queue-progress-label').textContent;
+      const queueStatus = document.getElementById('issue-queue-progress-status').textContent;
+      const filteredVisible = visibleIssues().length;
+      setUnreviewedOnly(false);
+
+      adoptAudit({audit_id: 'audit-2', root: 'C:/repo', status: 'completed', issues: [issue1, issue2]}, null);
+      const afterAdopt = snap();
+
+      return {beforeJump, jump, afterJump, skipMessage, enabled, afterResetJump,
+        disabled, restored, restoredDefault, queueLabel, queueStatus, filteredVisible, afterAdopt};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'unreviewedOnly': False, 'checked': False, 'visible': 2,
+        'filters': {'severity': 'all', 'review': 'all', 'triage': 'all', 'rule_id': 'all',
+                    'scanner': 'all', 'search': '', 'title_search': ''}}
+    assert result['jump'] is True
+    assert result['afterJump'] == result['beforeJump']  # 跳转前后复选框与筛选状态完全一致
+    assert '已跳过 1 条' in result['skipMessage']
+    assert result['enabled']['snap'] == {**result['beforeJump'], 'unreviewedOnly': True, 'checked': True}
+    assert '已跳过 2 条' in result['afterResetJump']  # setUnreviewedOnly 复位了 jumpSkipCount（未复位则为 3 条）
+    assert result['disabled'] == result['beforeJump']
+    assert result['restored'] == {**result['beforeJump'], 'unreviewedOnly': True, 'checked': True,
+                                  'filters': {**result['beforeJump']['filters'], 'severity': 'high'}}
+    assert result['restoredDefault'] == result['beforeJump']
+    assert result['queueLabel'] == '待复核 1 / 总数 2，已确认 1，误报 0，仅看待复核'
+    assert result['queueStatus'] == '复核队列进度：待复核 1 / 总数 2，已确认 1，误报 0，仅看待复核'
+    assert result['filteredVisible'] == 1
+    assert result['afterAdopt'] == result['beforeJump']
