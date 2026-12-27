@@ -34773,3 +34773,223 @@ def test_ui_jump_group_collapse_state_csv_isolation():
         ['lg.rule.b', 'rule', 1, 1, 0, False, 100]
     ]
     assert result['csv'] == collapsed_csv
+
+
+def test_ui_jump_compare_focus_navigation_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    assert 'state.compareFocusIndex = items.length ? 0 : -1;' in app_js
+
+    idx_start = app_js.index('function compareFocusIndexFor(')
+    idx_end = app_js.index('\n  function ', idx_start + 1)
+    idx_body = app_js[idx_start:idx_end]
+    assert 'if (total <= 0) return -1;' in idx_body
+    assert 'const from = current >= 0 && current < total ? current : 0;' in idx_body
+    assert "if (key === 'Home') return 0;" in idx_body
+    assert "if (key === 'End') return total - 1;" in idx_body
+    assert "if (key === 'ArrowDown') return Math.min(total - 1, from + 1);" in idx_body
+    assert "if (key === 'ArrowUp') return Math.max(0, from - 1);" in idx_body
+    assert 'return from;' in idx_body
+
+    nodes_start = app_js.index('function compareListNodes()')
+    nodes_end = app_js.index('\n  function ', nodes_start + 1)
+    nodes_body = app_js[nodes_start:nodes_end]
+    assert "const list = $('compare-list');" in nodes_body
+    assert "if (!list || typeof list.querySelectorAll !== 'function') return [];" in nodes_body
+    assert "return Array.from(list.querySelectorAll('li[data-compare-index]'));" in nodes_body
+
+    focus_start = app_js.index('function setCompareFocus(')
+    focus_end = app_js.index('\n  function ', focus_start + 1)
+    focus_body = app_js[focus_start:focus_end]
+    assert 'function setCompareFocus(index, focus = true) {' in focus_body
+    assert 'if (!nodes.length) {' in focus_body
+    assert 'state.compareFocusIndex = -1;' in focus_body
+    assert 'return -1;' in focus_body
+    assert 'const next = index >= 0 && index < nodes.length ? index : 0;' in focus_body
+    assert 'state.compareFocusIndex = next;' in focus_body
+    assert 'item.tabIndex = 0;' in focus_body
+    assert "item.setAttribute('aria-current', 'true');" in focus_body
+    assert "if (focus && typeof item.focus === 'function') item.focus();" in focus_body
+    assert 'item.tabIndex = -1;' in focus_body
+    assert "item.removeAttribute('aria-current');" in focus_body
+    assert 'return next;' in focus_body
+
+    key_start = app_js.index('function handleCompareListKeydown(')
+    key_end = app_js.index('\n  function ', key_start + 1)
+    key_body = app_js[key_start:key_end]
+    assert "if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;" in key_body
+    assert 'if (!nodes.length) return;' in key_body
+    assert 'event.preventDefault();' in key_body
+    assert 'const fromNode = Number(event.target?.dataset?.compareIndex);' in key_body
+    assert 'Number.isInteger(fromNode) && fromNode >= 0' in key_body
+    assert 'setCompareFocus(compareFocusIndexFor(event.key, current, nodes.length));' in key_body
+
+    toggle_start = app_js.index('function toggleCompareGroup(')
+    toggle_end = app_js.index('\n  function ', toggle_start + 1)
+    toggle_body = app_js[toggle_start:toggle_end]
+    assert 'const focusedIndex = state.compareFocusIndex;' in toggle_body
+    assert 'const anchorIndex =' in toggle_body
+    assert 'if (!afterItems.length) return;' in toggle_body
+    assert 'setCompareFocus(expandedIndex >= 0 ? expandedIndex : 0);' in toggle_body
+    assert 'for (let index = anchorIndex + 1; index < beforeItems.length; index += 1)' in toggle_body
+    assert '.find((item) => !isCompareGroupCollapsed(compareItemGroupKey(mode, item)));' in toggle_body
+    assert 'if (next >= 0) setCompareFocus(next);' in toggle_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('compareFocusIndex', 'compareListNodes', 'setCompareFocus',
+                      'compareFocusIndexFor', 'handleCompareListKeydown', 'toggleCompareGroup',
+                      'compare-list', 'aria-current', 'tabIndex'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      return (() => {
+        const elements = {};
+        const makeElement = (tag = '') => {
+          const el = {
+            tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+            hidden: false, disabled: false, checked: false, open: false, type: '',
+            dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false, tabIndex: -1,
+            get firstElementChild() { return this.children[0] || null; },
+            append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+            replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+            remove() { if (this._parent) this._parent.removeChild(this); },
+            removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+            addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+            setAttribute(name, value) { this.attrs[name] = String(value); },
+            removeAttribute(name) { delete this.attrs[name]; },
+            getAttribute(name) { return this.attrs[name]; },
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            focus(options) { this.focused = true; this.focusOptions = options; },
+            click() { this.clicked = true; },
+            scrollIntoView() {}
+          };
+          return el;
+        };
+        globalThis.document = {
+          activeElement: null,
+          body: makeElement('body'),
+          getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+          createElement: (tag) => makeElement(tag),
+          querySelector: () => null,
+          querySelectorAll: () => []
+        };
+        const compareNodes = [0, 1, 2].map((i) => Object.assign(makeElement('li'), {
+          dataset: {compareIndex: String(i)}, tabIndex: -1
+        }));
+        const compareList = document.getElementById('compare-list');
+        compareList.querySelectorAll = (sel) => sel === 'li[data-compare-index]' ? compareNodes : [];
+        const snapshotNodes = () => compareNodes.map((n) => ({
+          tabIndex: n.tabIndex, ariaCurrent: n.getAttribute('aria-current') || null,
+          focused: Boolean(n.focused)
+        }));
+
+        const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]};
+        state.ready = true;
+        state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+        state.issueGroupMode = 'flat';
+        state.comparison = {audit_a: 'x', items: [
+          {path: 'src/a.py', line: '11'}, {path: 'src/b.py', line: '22'}
+        ]};
+        state.compareFocusIndex = 0;
+        state.selectedIssue = '';
+        renderIssues = () => {
+          const select = {dataset: {focusKey: 'select:' + issue.id}};
+          document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+        };
+        setIssueCopyStatus = () => {};
+        resetJumpSkipCount = () => {};
+        renderJumpNextUnreviewedButton = () => {};
+
+        const beforeJump = {comparison: state.comparison, focusIndex: state.compareFocusIndex,
+          nodes: snapshotNodes()};
+        const jump = jumpToNextUnreviewed();
+        const afterJump = {comparisonSame: state.comparison === beforeJump.comparison,
+          focusIndex: state.compareFocusIndex, nodes: snapshotNodes()};
+
+        const focus1 = setCompareFocus(1);
+        const nodesAfterFocus1 = snapshotNodes();
+        const focus99 = setCompareFocus(99);
+        const focusMinus = setCompareFocus(-1);
+        const focusAfterOutOfRange = state.compareFocusIndex;
+
+        compareList.querySelectorAll = () => [];
+        const focusEmpty = setCompareFocus(1);
+        const focusIndexEmpty = state.compareFocusIndex;
+        const keyEmpty = {key: 'ArrowDown', target: {dataset: {compareIndex: '0'}},
+          preventDefault() { this.defaultPrevented = true; }};
+        handleCompareListKeydown(keyEmpty);
+        const emptyKey = {prevented: keyEmpty.defaultPrevented === true, focusIndex: state.compareFocusIndex};
+        compareList.querySelectorAll = (sel) => sel === 'li[data-compare-index]' ? compareNodes : [];
+
+        const keyCases = [];
+        const runKey = (key, dataset, initial) => {
+          state.compareFocusIndex = initial;
+          compareNodes.forEach((n) => { n.focused = false; });
+          const event = {key, target: {dataset}, preventDefault() { this.defaultPrevented = true; }};
+          handleCompareListKeydown(event);
+          keyCases.push({key, dataset, initial, prevented: event.defaultPrevented === true,
+            index: state.compareFocusIndex});
+        };
+        runKey('ArrowDown', {compareIndex: '0'}, 1);
+        runKey('ArrowUp', {compareIndex: '2'}, 1);
+        runKey('Home', {compareIndex: '2'}, 1);
+        runKey('End', {compareIndex: '0'}, 1);
+        runKey('ArrowDown', {}, 1);
+        runKey('ArrowUp', {}, 1);
+        runKey('Enter', {compareIndex: '1'}, 1);
+
+        const focusFor = {
+          empty: compareFocusIndexFor('ArrowDown', 0, 0),
+          downFrom0: compareFocusIndexFor('ArrowDown', 0, 3),
+          upFrom0: compareFocusIndexFor('ArrowUp', 0, 3),
+          downFrom1: compareFocusIndexFor('ArrowDown', 1, 3),
+          upFrom1: compareFocusIndexFor('ArrowUp', 1, 3),
+          downFrom2: compareFocusIndexFor('ArrowDown', 2, 3),
+          downInvalidCurrent: compareFocusIndexFor('ArrowDown', 99, 3),
+          upInvalidCurrent: compareFocusIndexFor('ArrowUp', -1, 3),
+          home: compareFocusIndexFor('Home', 2, 3),
+          end: compareFocusIndexFor('End', 0, 3),
+          other: compareFocusIndexFor('Enter', 1, 3)
+        };
+
+        return {beforeJump, jump, afterJump, focus1, nodesAfterFocus1, focus99,
+          focusMinus, focusAfterOutOfRange, focusEmpty, focusIndexEmpty, emptyKey,
+          keyCases, focusFor};
+      })();
+    ''', real_timers=True)
+    assert result['beforeJump']['focusIndex'] == 0
+    assert result['beforeJump']['nodes'] == [
+        {'tabIndex': -1, 'ariaCurrent': None, 'focused': False}
+    ] * 3
+    assert result['jump'] is True
+    assert result['afterJump'] == {'comparisonSame': True, 'focusIndex': 0,
+                                   'nodes': [{'tabIndex': -1, 'ariaCurrent': None, 'focused': False}] * 3}
+    assert result['focus1'] == 1
+    assert result['nodesAfterFocus1'] == [
+        {'tabIndex': -1, 'ariaCurrent': None, 'focused': False},
+        {'tabIndex': 0, 'ariaCurrent': 'true', 'focused': True},
+        {'tabIndex': -1, 'ariaCurrent': None, 'focused': False}
+    ]
+    assert result['focus99'] == 0
+    assert result['focusMinus'] == 0
+    assert result['focusAfterOutOfRange'] == 0
+    assert result['focusEmpty'] == -1
+    assert result['focusIndexEmpty'] == -1
+    assert result['emptyKey'] == {'prevented': False, 'focusIndex': -1}
+    assert result['keyCases'] == [
+        {'key': 'ArrowDown', 'dataset': {'compareIndex': '0'}, 'initial': 1, 'prevented': True, 'index': 1},
+        {'key': 'ArrowUp', 'dataset': {'compareIndex': '2'}, 'initial': 1, 'prevented': True, 'index': 1},
+        {'key': 'Home', 'dataset': {'compareIndex': '2'}, 'initial': 1, 'prevented': True, 'index': 0},
+        {'key': 'End', 'dataset': {'compareIndex': '0'}, 'initial': 1, 'prevented': True, 'index': 2},
+        {'key': 'ArrowDown', 'dataset': {}, 'initial': 1, 'prevented': True, 'index': 2},
+        {'key': 'ArrowUp', 'dataset': {}, 'initial': 1, 'prevented': True, 'index': 0},
+        {'key': 'Enter', 'dataset': {'compareIndex': '1'}, 'initial': 1, 'prevented': False, 'index': 1}
+    ]
+    assert result['focusFor'] == {'empty': -1, 'downFrom0': 1, 'upFrom0': 0, 'downFrom1': 2,
+                                  'upFrom1': 0, 'downFrom2': 2, 'downInvalidCurrent': 1,
+                                  'upInvalidCurrent': 0, 'home': 0, 'end': 2, 'other': 1}
