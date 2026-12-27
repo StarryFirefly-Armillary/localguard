@@ -34993,3 +34993,167 @@ def test_ui_jump_compare_focus_navigation_isolation():
     assert result['focusFor'] == {'empty': -1, 'downFrom0': 1, 'upFrom0': 0, 'downFrom1': 2,
                                   'upFrom1': 0, 'downFrom2': 2, 'downInvalidCurrent': 1,
                                   'upInvalidCurrent': 0, 'home': 0, 'end': 2, 'other': 1}
+
+
+def test_ui_jump_clear_issue_filters_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    fn_start = app_js.index('function clearIssueFilters()')
+    fn_end = app_js.index('\n  function ', fn_start + 1)
+    fn_body = app_js[fn_start:fn_end]
+    assert "state.severity = 'all';" in fn_body
+    assert 'setUnreviewedOnly(false);' in fn_body
+    assert 'renderSeverityFilterButtons();' in fn_body
+    assert "['issue-search', 'review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'].forEach((id) => {" in fn_body
+    assert "if (control.tagName === 'SELECT') control.value = 'all';" in fn_body
+    assert "else control.value = '';" in fn_body
+    assert fn_body.count("setIssueGroupSummaryText('');") == 2
+    assert 'schedulePills();' in fn_body
+    assert 'renderIssues();' in fn_body
+    assert 'saveIssueFilterState();' in fn_body
+    assert "announce('筛选条件已清除。');" in fn_body
+    assert "$('clear-filters').addEventListener('click', clearIssueFilters);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('clearIssueFilters', 'clear-filters', 'state.severity', 'unreviewedOnly',
+                      'setUnreviewedOnly', 'issue-search', 'review-filter', 'triage-filter',
+                      'rule-filter', 'scanner-filter', 'saveIssueFilterState', '筛选条件已清除'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; }
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const filterIds = ['issue-search', 'review-filter', 'triage-filter', 'rule-filter', 'scanner-filter'];
+      filterIds.forEach((id) => { document.getElementById(id).tagName = 'INPUT'; });
+      const controlValues = () => filterIds.map((id) => document.getElementById(id).value);
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+      let renders = 0;
+      let saves = 0;
+      let severityButtons = 0;
+      let pills = 0;
+      let summaryClears = 0;
+      let resetJumpCalls = 0;
+      renderIssues = () => {
+        renders += 1;
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      saveIssueFilterState = () => { saves += 1; };
+      renderSeverityFilterButtons = () => { severityButtons += 1; };
+      schedulePills = () => { pills += 1; };
+      setIssueGroupSummaryText = (value) => { if (value === '') summaryClears += 1; };
+      resetJumpSkipCount = () => { resetJumpCalls += 1; };
+      setIssueCopyStatus = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      state.ready = true;
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.unreviewedOnly = false;
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+
+      const beforeJump = {severity: state.severity, unreviewedOnly: state.unreviewedOnly,
+        controls: controlValues(), announcements: announcements.length, saves: saves,
+        renders: renders, summaryClears: summaryClears, resetJump: resetJumpCalls,
+        selectedIssue: state.selectedIssue};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {severity: state.severity, unreviewedOnly: state.unreviewedOnly,
+        controls: controlValues(), announcements: announcements.length, saves: saves,
+        renders: renders, summaryClears: summaryClears, resetJump: resetJumpCalls,
+        selectedIssue: state.selectedIssue};
+
+      state.severity = 'high';
+      setUnreviewedOnly(true);
+      document.getElementById('issue-search').value = 'token';
+      document.getElementById('review-filter').value = 'confirmed';
+      document.getElementById('triage-filter').value = 'likely_true';
+      document.getElementById('rule-filter').value = 'lg.rule.a';
+      document.getElementById('scanner-filter').value = 'semgrep';
+      state.groupSummaryText = '旧摘要';
+      const beforeClear = {severity: state.severity, unreviewedOnly: state.unreviewedOnly,
+        controls: controlValues(), renders: renders, saves: saves, severityButtons: severityButtons,
+        pills: pills, summaryClears: summaryClears, resetJump: resetJumpCalls};
+      clearIssueFilters();
+      const afterClear = {severity: state.severity, unreviewedOnly: state.unreviewedOnly,
+        controls: controlValues(), unreviewedCheckbox: document.getElementById('unreviewed-only').checked,
+        announcements: announcements.slice(), rendersDelta: renders - beforeClear.renders,
+        savesDelta: saves - beforeClear.saves, severityButtonsDelta: severityButtons - beforeClear.severityButtons,
+        pillsDelta: pills - beforeClear.pills, summaryClearsDelta: summaryClears - beforeClear.summaryClears,
+        resetJumpDelta: resetJumpCalls - beforeClear.resetJump};
+
+      state.severity = 'medium';
+      setUnreviewedOnly(true);
+      document.getElementById('issue-search').value = 'again';
+      document.getElementById('review-filter').value = 'false_positive';
+      const button = document.getElementById('clear-filters');
+      button.addEventListener('click', clearIssueFilters);
+      const beforeClick = {renders: renders, saves: saves, announcements: announcements.length};
+      button.listeners.click[0]();
+      const afterClick = {severity: state.severity, unreviewedOnly: state.unreviewedOnly,
+        controls: controlValues(), rendersDelta: renders - beforeClick.renders,
+        savesDelta: saves - beforeClick.saves,
+        announcements: announcements.slice(beforeClick.announcements)};
+
+      const selectControl = document.getElementById('review-filter');
+      selectControl.tagName = 'SELECT';
+      selectControl.value = 'confirmed';
+      clearIssueFilters();
+      const selectBranch = selectControl.value;
+      selectControl.tagName = 'INPUT';
+
+      return {beforeJump, jump, afterJump, beforeClear, afterClear, afterClick, selectBranch};
+    ''', real_timers=True)
+    base_state = {'severity': 'all', 'unreviewedOnly': False, 'controls': ['', '', '', '', ''],
+                  'announcements': 0, 'saves': 0, 'renders': 0, 'summaryClears': 0,
+                  'resetJump': 0, 'selectedIssue': ''}
+    assert result['beforeJump'] == base_state
+    assert result['jump'] is True
+    assert result['afterJump'] == {**base_state, 'renders': 1, 'selectedIssue': 'a' * 32}
+    assert result['beforeClear'] == {
+        'severity': 'high', 'unreviewedOnly': True,
+        'controls': ['token', 'confirmed', 'likely_true', 'lg.rule.a', 'semgrep'],
+        'renders': 1, 'saves': 0, 'severityButtons': 0, 'pills': 0,
+        'summaryClears': 0, 'resetJump': 1
+    }
+    assert result['afterClear'] == {
+        'severity': 'all', 'unreviewedOnly': False, 'controls': ['', '', '', '', ''],
+        'unreviewedCheckbox': False, 'announcements': ['筛选条件已清除。'],
+        'rendersDelta': 1, 'savesDelta': 1, 'severityButtonsDelta': 1,
+        'pillsDelta': 1, 'summaryClearsDelta': 2, 'resetJumpDelta': 1
+    }
+    assert result['afterClick'] == {
+        'severity': 'all', 'unreviewedOnly': False, 'controls': ['', '', '', '', ''],
+        'rendersDelta': 1, 'savesDelta': 1, 'announcements': ['筛选条件已清除。']
+    }
+    assert result['selectBranch'] == 'all'
