@@ -34061,3 +34061,268 @@ def test_ui_jump_review_notes_csv_isolation():
         ['b' * 32, 'lg.rule.b', 'src/b.py', '22', 'medium', 'confirmed', '备注含"引号",与逗号']
     ]
     assert result['csv'] == expected_csv
+
+
+def test_ui_jump_group_summary_csv_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    fn_start = app_js.index('function groupSummaryCsvFilename(')
+    fn_end = app_js.index('\n  function ', fn_start + 1)
+    fn_body = app_js[fn_start:fn_end]
+    assert 'function groupSummaryCsvFilename(auditId, mode) {' in fn_body
+    assert "return `localguard-group-summary-${safeCsvToken(auditId, 'audit')}-${safeCsvToken(mode, 'group')}.csv`;" in fn_body
+
+    rows_start = app_js.index('function issueGroupSummaryCsvRows(')
+    rows_end = app_js.index('\n  function ', rows_start + 1)
+    rows_body = app_js[rows_start:rows_end]
+    assert 'function issueGroupSummaryCsvRows(includeCollapsed = false) {' in rows_body
+    assert "if (mode === 'flat') return [];" in rows_body
+    header = "['分组', '分组模式', '审计ID', '总数', '已复核', '未复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级']"
+    assert header in rows_body
+    assert 'groupIssuesBy(visibleIssues(), mode).forEach((group) => {' in rows_body
+    assert 'if (!includeCollapsed && isIssueGroupCollapsed(issueGroupKey(mode, group.name))) return;' in rows_body
+    assert 'const progress = issueGroupReviewProgress(items);' in rows_body
+    assert "const unreviewed = items.filter((issue) => reviewOf(issue) === 'unreviewed').length;" in rows_body
+    assert 'const decisions = issueGroupDecisionCounts(items);' in rows_body
+    assert 'const counts = issueGroupSeverityCounts(items);' in rows_body
+    assert 'group.name, mode, auditId, progress.total, progress.reviewed, unreviewed,' in rows_body
+    assert 'decisions.confirmed, decisions.falsePositive,' in rows_body
+    assert 'counts.critical, counts.high, counts.medium, counts.low, counts.info, counts.unknown' in rows_body
+
+    csv_start = app_js.index('function issueGroupSummaryCsv(')
+    csv_end = app_js.index('\n  function ', csv_start + 1)
+    assert "return '\\ufeff' + issueGroupSummaryCsvRows(includeCollapsed).map(csvLine).join('');" in app_js[csv_start:csv_end]
+
+    mode_start = app_js.index('function groupSummaryExportModeDisabled()')
+    mode_end = app_js.index('\n  function ', mode_start + 1)
+    assert 'return !state.ready || !state.audit?.audit_id || isActive() || issueGroupMode() === \'flat\';' in app_js[mode_start:mode_end]
+
+    dis_start = app_js.index('function exportGroupSummaryDisabled()')
+    dis_end = app_js.index('\n  function ', dis_start + 1)
+    dis_body = app_js[dis_start:dis_end]
+    assert 'if (groupSummaryExportModeDisabled()) return true;' in dis_body
+    assert 'return !issueDisplayItems().length && !(state.includeCollapsedGroupsInCsv === true && visibleIssues().length);' in dis_body
+
+    dl_start = app_js.index('function downloadGroupSummaryCsv()')
+    dl_end = app_js.index('\n  function ', dl_start + 1)
+    dl_body = app_js[dl_start:dl_end]
+    assert 'if (exportGroupSummaryDisabled()) return;' in dl_body
+    assert 'const blob = new Blob([issueGroupSummaryCsv(state.includeCollapsedGroupsInCsv === true)],' in dl_body
+    assert "{ type: 'text/csv;charset=utf-8' });" in dl_body
+    assert 'const url = URL.createObjectURL(blob);' in dl_body
+    assert 'anchor.download = groupSummaryCsvFilename(auditId, mode);' in dl_body
+    assert 'document.body.append(anchor);' in dl_body
+    assert 'anchor.click();' in dl_body
+    assert 'anchor.remove();' in dl_body
+    assert 'setTimeout(() => URL.revokeObjectURL(url), 60000);' in dl_body
+    assert "announce('分组摘要 CSV 已交给浏览器下载。');" in dl_body
+    assert 'focus' not in dl_body
+
+    assert "$('export-group-summary').disabled = exportGroupSummaryDisabled();" in app_js
+    assert "$('include-collapsed-groups').disabled = groupSummaryExportModeDisabled();" in app_js
+    assert 'if (includeCollapsed) {' in app_js
+    assert 'includeCollapsed.checked = state.includeCollapsedGroupsInCsv === true;' in app_js
+    assert 'includeCollapsed.disabled = groupSummaryExportModeDisabled();' in app_js
+    assert 'if (exportButton) exportButton.disabled = exportGroupSummaryDisabled();' in app_js
+    assert "$('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('groupSummaryCsv', 'issueGroupSummaryCsvRows', 'issueGroupSummaryCsv',
+                      'groupSummaryExportModeDisabled', 'exportGroupSummaryDisabled',
+                      'downloadGroupSummaryCsv', '-group-summary-', 'Blob', 'revokeObjectURL'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const blobs = [];
+      globalThis.Blob = class {
+        constructor(parts, options) { this.parts = parts; this.type = options?.type; blobs.push(this); }
+      };
+      const revoked = [];
+      globalThis.URL = {
+        createObjectURL: () => 'blob:group-summary',
+        revokeObjectURL: (url) => revoked.push(url)
+      };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const issueA = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', scanner: 'semgrep', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const issueB = {id: 'b'.repeat(32), title: 'Finding b', severity: 'medium', review_status: 'confirmed',
+        category: 'other', rule_id: 'lg.rule.b', engine: 'gitleaks', evidence: [],
+        locations: [{path: 'src/b.py', line: '22'}]};
+      state.ready = true;
+      state.severity = 'all';
+      state.issueGroupMode = 'flat';
+      state.issueSort = 'risk';
+      state.unreviewedOnly = false;
+      state.includeCollapsedGroupsInCsv = false;
+      state.issueCollapsedGroups = new Set();
+      state.reviews = new Map();
+      state.selectedIssue = '';
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issueA, issueB]};
+      let active = false;
+      isActive = () => active;
+      renderIssues = () => {
+        const exportButton = document.getElementById('export-group-summary');
+        const includeCollapsed = document.getElementById('include-collapsed-groups');
+        includeCollapsed.checked = state.includeCollapsedGroupsInCsv === true;
+        includeCollapsed.disabled = groupSummaryExportModeDisabled();
+        exportButton.disabled = exportGroupSummaryDisabled();
+        const selects = [issueA, issueB].map((it) => ({dataset: {focusKey: 'select:' + it.id}}));
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? selects : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+      $('export-group-summary').addEventListener('click', downloadGroupSummaryCsv);
+
+      const button = document.getElementById('export-group-summary');
+      const includeCheckbox = document.getElementById('include-collapsed-groups');
+      renderIssues();
+      const beforeJump = {disabled: button.disabled, includeDisabled: includeCheckbox.disabled,
+        includeChecked: includeCheckbox.checked, stateInclude: state.includeCollapsedGroupsInCsv,
+        blobs: blobs.length, timers: timers.length};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {disabled: button.disabled, includeDisabled: includeCheckbox.disabled,
+        includeChecked: includeCheckbox.checked, stateInclude: state.includeCollapsedGroupsInCsv,
+        blobs: blobs.length, timers: timers.length};
+
+      state.issueGroupMode = 'rule';
+      renderIssues();
+      const appended = [];
+      const originalAppend = document.body.append;
+      document.body.append = (...cs) => { appended.push(...cs); return originalAppend.apply(document.body, cs); };
+      button.listeners.click[0]();
+      const anchor = appended[0];
+      const downloaded = {
+        disabledBefore: beforeJump.disabled,
+        parts: blobs[0].parts, type: blobs[0].type,
+        href: anchor.href, download: anchor.download, clicked: anchor.clicked,
+        bodyChildren: document.body.children.length,
+        announcements: announcements.slice(),
+        timers: timers.map((t) => t.ms),
+        focused: Boolean(button.focused)
+      };
+      timers[0].fn();
+      const afterTimer = revoked.slice();
+
+      state.issueCollapsedGroups.add('rule:lg.rule.a');
+      const collapsedDefaultRows = issueGroupSummaryCsvRows();
+      state.includeCollapsedGroupsInCsv = true;
+      renderIssues();
+      button.listeners.click[0]();
+      const includeCollapsed = {
+        checked: includeCheckbox.checked,
+        parts: blobs[1].parts, download: appended[1].download,
+        rows: issueGroupSummaryCsvRows(true)
+      };
+
+      const blobsBeforeGuard = blobs.length;
+      const timersBeforeGuard = timers.length;
+      const announcementsBeforeGuard = announcements.length;
+      state.audit = null;
+      button.listeners.click[0]();
+      const guard = {blobsDelta: blobs.length - blobsBeforeGuard,
+        timersDelta: timers.length - timersBeforeGuard,
+        announcementsDelta: announcements.length - announcementsBeforeGuard};
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issueA, issueB]};
+
+      const disabled = {
+        flat: (state.issueGroupMode = 'flat', exportGroupSummaryDisabled()),
+        readyFalse: (state.issueGroupMode = 'rule', state.ready = false, exportGroupSummaryDisabled()),
+        noAudit: (state.ready = true, state.audit = null, exportGroupSummaryDisabled()),
+        active: (state.audit = {audit_id: 'audit-1', status: 'completed', issues: [issueA, issueB]},
+          active = true, exportGroupSummaryDisabled()),
+        hiddenNoVisible: (active = false, state.unreviewedOnly = true,
+          state.includeCollapsedGroupsInCsv = false, exportGroupSummaryDisabled()),
+        includeCollapsedRescue: (state.includeCollapsedGroupsInCsv = true, exportGroupSummaryDisabled()),
+        valid: (state.unreviewedOnly = false, state.includeCollapsedGroupsInCsv = false, exportGroupSummaryDisabled())
+      };
+      state.issueCollapsedGroups.clear();
+      const filename = groupSummaryCsvFilename('a/b c', 'rule');
+      const rows = issueGroupSummaryCsvRows();
+      const csv = issueGroupSummaryCsv();
+
+      return {beforeJump, jump, afterJump, downloaded, afterTimer, includeCollapsed,
+        collapsedDefaultRows, guard, disabled, filename, rows, csv};
+    ''', real_timers=True)
+    flat_state = {'disabled': True, 'includeDisabled': True, 'includeChecked': False,
+                  'stateInclude': False, 'blobs': 0, 'timers': 0}
+    assert result['beforeJump'] == flat_state
+    assert result['jump'] is True
+    assert result['afterJump'] == flat_state
+    expected_header = '分组,分组模式,审计ID,总数,已复核,未复核,确认,误报,严重,高危,中危,低危,提示,未分级\r\n'
+    expected_csv = (
+        '\ufeff' + expected_header
+        + 'lg.rule.a,rule,audit-1,1,0,1,0,0,0,1,0,0,0,0\r\n'
+        + 'lg.rule.b,rule,audit-1,1,1,0,1,0,0,0,1,0,0,0\r\n'
+    )
+    assert result['downloaded'] == {
+        'disabledBefore': True,
+        'parts': [expected_csv], 'type': 'text/csv;charset=utf-8',
+        'href': 'blob:group-summary', 'download': 'localguard-group-summary-audit-1-rule.csv',
+        'clicked': True, 'bodyChildren': 0,
+        'announcements': ['分组摘要 CSV 已交给浏览器下载。'],
+        'timers': [60000], 'focused': False
+    }
+    assert result['afterTimer'] == ['blob:group-summary']
+    assert result['collapsedDefaultRows'] == [
+        ['分组', '分组模式', '审计ID', '总数', '已复核', '未复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级'],
+        ['lg.rule.b', 'rule', 'audit-1', 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    ]
+    assert result['includeCollapsed'] == {
+        'checked': True,
+        'parts': [expected_csv], 'download': 'localguard-group-summary-audit-1-rule.csv',
+        'rows': [
+            ['分组', '分组模式', '审计ID', '总数', '已复核', '未复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级'],
+            ['lg.rule.a', 'rule', 'audit-1', 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+            ['lg.rule.b', 'rule', 'audit-1', 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+        ]
+    }
+    assert result['guard'] == {'blobsDelta': 0, 'timersDelta': 0, 'announcementsDelta': 0}
+    assert result['disabled'] == {'flat': True, 'readyFalse': True, 'noAudit': True,
+                                  'active': True, 'hiddenNoVisible': True,
+                                  'includeCollapsedRescue': False, 'valid': False}
+    assert result['filename'] == 'localguard-group-summary-a_b_c-rule.csv'
+    assert result['rows'] == [
+        ['分组', '分组模式', '审计ID', '总数', '已复核', '未复核', '确认', '误报', '严重', '高危', '中危', '低危', '提示', '未分级'],
+        ['lg.rule.a', 'rule', 'audit-1', 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+        ['lg.rule.b', 'rule', 'audit-1', 1, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0]
+    ]
+    assert result['csv'] == expected_csv
