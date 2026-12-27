@@ -32947,3 +32947,212 @@ def test_ui_jump_stop_audit_isolation():
                  'announcements': ['已请求停止审查。']},
         'pollCalls': [0, 0], 'renderCalls': [1]
     }
+
+
+def test_ui_jump_audit_polling_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    stop_start = app_js.index('function stopPolling()')
+    stop_end = app_js.index('\n  function ', stop_start + 1)
+    stop_body = app_js[stop_start:stop_end]
+    assert 'clearTimeout(state.pollTimer);' in stop_body
+    assert 'state.pollTimer = null;' in stop_body
+    assert 'state.pollEpoch += 1;' in stop_body
+    assert 'state.severityCountsSeq += 1;' in stop_body
+
+    sched_start = app_js.index('function schedulePoll(')
+    sched_end = app_js.index('\n  async function ', sched_start + 1)
+    sched_body = app_js[sched_start:sched_end]
+    assert 'function schedulePoll(delay = 900) {' in sched_body
+    assert 'clearTimeout(state.pollTimer);' in sched_body
+    assert 'if (!state.ready || !isActive()) return;' in sched_body
+    assert 'const epoch = state.pollEpoch;' in sched_body
+    assert 'state.pollTimer = setTimeout(() => pollAudit(epoch), delay);' in sched_body
+
+    poll_start = app_js.index('async function pollAudit(epoch)')
+    poll_end = app_js.index('\n  // ---- Live audit log console', poll_start + 1)
+    poll_body = app_js[poll_start:poll_end]
+    assert 'if (epoch !== state.pollEpoch || !state.audit?.audit_id || !state.ready) return;' in poll_body
+    assert 'const severitySeq = ++state.severityCountsSeq;' in poll_body
+    assert "const data = await tool('get_audit_status', { audit_id: auditId, wait_seconds: 1 }, 20000);" in poll_body
+    assert 'if (epoch !== state.pollEpoch || state.audit?.audit_id !== auditId) return;' in poll_body
+    assert 'if (severitySeq !== state.severityCountsSeq) return;' in poll_body
+    assert 'if (TERMINAL.has(data.status)) {' in poll_body
+    assert "const page = await tool('get_audit_status', { audit_id: auditId, offset, limit: 200 }, 20000);" in poll_body
+    assert 'if (!Number.isInteger(page.next_offset) || page.next_offset <= offset) break;' in poll_body
+    assert "if (data.audit_id && data.audit_id !== auditId) throw new ApiError('服务返回的任务编号不匹配，已停止更新。');" in poll_body
+    assert 'state.audit = { ...state.audit, ...data, audit_id: auditId };' in poll_body
+    assert "alertIn('poll-alert', '');" in poll_body
+    assert 'renderAudit();' in poll_body
+    assert 'if (severitySeq === state.severityCountsSeq) {' in poll_body
+    assert 'renderSeverityFilterCounts();' in poll_body
+    assert 'renderIssueQueueProgress();' in poll_body
+    assert 'updateIssueGroupBulkButtons(groupMode === \'flat\' ? [] : groupIssuesBy(visibleIssues(), groupMode));' in poll_body
+    assert 'loadReviewSummary();' in poll_body
+    assert 'loadAuditReviewHistory();' in poll_body
+    assert 'if (isActive()) schedulePoll();' in poll_body
+    assert 'announce(FAILED.has(state.audit.status) ? \'审查未完成，请查看错误与覆盖说明。\' : `审查已结束，返回 ${issues().length} 个问题，请人工复核。`);' in poll_body
+    assert 'alertIn(\'poll-alert\', `进度同步已暂停，后台任务可能仍在执行。${readable(error)}`, () => {' in poll_body
+    assert "}, '重新获取状态');" in poll_body
+    assert 'updateControls();' in poll_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('schedulePoll', 'pollAudit', 'stopPolling', 'pollTimer',
+                      'pollEpoch', 'severityCountsSeq', 'get_audit_status'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => {
+        const el = {
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          removeEventListener(type, listener) {
+            const list = this.listeners[type] || [];
+            const i = list.indexOf(listener);
+            if (i >= 0) list.splice(i, 1);
+          },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; this.focusOptions = options; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        };
+        return el;
+      };
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const timers = [];
+      globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+      globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+      const announcements = [];
+      announce = (msg) => announcements.push(msg);
+
+      const toolCalls = [];
+      let toolImpl = () => Promise.resolve({});
+      tool = (name, args, timeout) => { toolCalls.push({name, args, timeout}); return toolImpl(name, args, timeout); };
+      let renderAuditCalls = 0, summaryCalls = 0, historyCalls = 0, updateControlsCalls = 0;
+      renderAudit = () => { renderAuditCalls += 1; };
+      loadReviewSummary = () => { summaryCalls += 1; };
+      loadAuditReviewHistory = () => { historyCalls += 1; };
+      updateControls = () => { updateControlsCalls += 1; };
+      renderSeverityFilterCounts = () => {};
+      renderIssueQueueProgress = () => {};
+      exportQueueProgressDisabled = () => false;
+      updateIssueGroupBulkButtons = () => {};
+      groupIssuesBy = () => [];
+      issueGroupMode = () => 'flat';
+      bootstrap = () => {};
+
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const runningAudit = {audit_id: 'a-1', root: 'C:/repo', status: 'running', issues: [issue]};
+      state.ready = true;
+      state.audit = runningAudit;
+      state.selectedIssue = '';
+      state.pollTimer = null;
+      state.pollEpoch = 0;
+      state.severityCountsSeq = 0;
+      issues = () => state.audit?.issues || [];
+      visibleIssues = () => state.audit?.issues || [];
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const alertSnap = () => document.getElementById('poll-alert').children.map((c) => ({tag: c.tagName, text: c.textContent}));
+      const snap = () => ({pollTimer: state.pollTimer ? {ms: state.pollTimer.ms,
+        cancelled: state.pollTimer.cancelled, fired: state.pollTimer.fired} : null,
+        pollEpoch: state.pollEpoch, severityCountsSeq: state.severityCountsSeq,
+        toolCalls: toolCalls.length, timers: timers.length,
+        announcements: announcements.slice(), alert: alertSnap()});
+
+      toolImpl = () => Promise.resolve({status: 'running', issues: [], audit_id: 'a-1'});
+      const beforeJump = snap();
+      const jumpWhileActive = jumpToNextUnreviewed();
+      const afterJump = snap();
+
+      return pollAudit(0).then(() => {
+        const running = {snap: snap(), audit: state.audit, toolCalls: toolCalls.slice(),
+          timerMs: state.pollTimer ? state.pollTimer.ms : null,
+          renderAuditCalls, summaryCalls, historyCalls};
+        stopPolling();
+        const stopped = snap();
+
+        const callsBeforeStale = toolCalls.length;
+        return pollAudit(99).then(() => {
+          const stale = {toolCallsDelta: toolCalls.length - callsBeforeStale,
+            seq: state.severityCountsSeq, epoch: state.pollEpoch};
+
+          toolImpl = () => Promise.resolve({status: 'completed', issues: [issue], audit_id: 'a-1'});
+          return pollAudit(state.pollEpoch).then(() => {
+            const completed = {snap: snap(), audit: state.audit,
+              renderAuditCalls, summaryCalls, historyCalls};
+
+            state.audit = runningAudit;
+            toolImpl = () => Promise.reject(new Error('模拟轮询失败'));
+            return pollAudit(state.pollEpoch).then(() => {
+              const failed = {snap: snap(), updateControlsCalls};
+              return {beforeJump, jumpWhileActive, afterJump, running, stopped,
+                stale, completed, failed};
+            });
+          });
+        });
+      });
+    ''', real_timers=True)
+    initial = {'pollTimer': None, 'pollEpoch': 0, 'severityCountsSeq': 0,
+        'toolCalls': 0, 'timers': 0, 'announcements': [], 'alert': []}
+    assert result['beforeJump'] == initial
+    assert result['jumpWhileActive'] is False
+    assert result['afterJump'] == initial  # 跳转前后轮询状态完全一致
+    assert result['running'] == {
+        'snap': {'pollTimer': {'ms': 900, 'cancelled': False, 'fired': False},
+                 'pollEpoch': 0, 'severityCountsSeq': 1, 'toolCalls': 1, 'timers': 1,
+                 'announcements': [], 'alert': []},
+        'audit': {'audit_id': 'a-1', 'root': 'C:/repo', 'status': 'running', 'issues': []},
+        'toolCalls': [{'name': 'get_audit_status',
+                       'args': {'audit_id': 'a-1', 'wait_seconds': 1}, 'timeout': 20000}],
+        'timerMs': 900, 'renderAuditCalls': 1, 'summaryCalls': 0, 'historyCalls': 0
+    }
+    assert result['stopped'] == {'pollTimer': None, 'pollEpoch': 1, 'severityCountsSeq': 2,
+        'toolCalls': 1, 'timers': 1, 'announcements': [], 'alert': []}
+    assert result['stale'] == {'toolCallsDelta': 0, 'seq': 2, 'epoch': 1}
+    assert result['completed'] == {
+        'snap': {'pollTimer': None, 'pollEpoch': 1, 'severityCountsSeq': 3,
+                 'toolCalls': 2, 'timers': 1,
+                 'announcements': ['审查已结束，返回 1 个问题，请人工复核。'], 'alert': []},
+        'audit': {'audit_id': 'a-1', 'root': 'C:/repo', 'status': 'completed', 'issues': [
+            {'id': 'a' * 32, 'title': 'Finding a', 'severity': 'high', 'review_status': 'unreviewed',
+             'category': 'other', 'rule_id': 'lg.rule.a', 'evidence': [],
+             'locations': [{'path': 'src/a.py', 'line': '11'}]}]},
+        'renderAuditCalls': 2, 'summaryCalls': 1, 'historyCalls': 1
+    }
+    assert result['failed'] == {
+        'snap': {'pollTimer': None, 'pollEpoch': 1, 'severityCountsSeq': 4,
+                 'toolCalls': 3, 'timers': 1,
+                 'announcements': ['审查已结束，返回 1 个问题，请人工复核。'],
+                 'alert': [{'tag': 'P', 'text': '进度同步已暂停，后台任务可能仍在执行。模拟轮询失败'},
+                           {'tag': 'BUTTON', 'text': '重新获取状态'}]},
+        'updateControlsCalls': 1
+    }
