@@ -33648,6 +33648,223 @@ def test_ui_jump_group_summary_text_csv_isolation():
     assert result['csv'] == '\ufeffsummary\r\n规则 A：3 条问题\r\n'
 
 
+def test_ui_jump_compare_location_copy_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    loc_start = app_js.index('function compareLocationText(')
+    loc_end = app_js.index('\n  function ', loc_start + 1)
+    loc_body = app_js[loc_start:loc_end]
+    assert 'function compareLocationText(item) {' in loc_body
+    assert 'const path = text(item?.path).trim();' in loc_body
+    assert 'const line = text(item?.line).trim();' in loc_body
+    assert "if (!path) return '';" in loc_body
+    assert 'return line ? `${path}:${line}` : path;' in loc_body
+
+    status_start = app_js.index('function setCompareCopyStatus(')
+    status_end = app_js.index('\n  async function ', status_start + 1)
+    status_body = app_js[status_start:status_end]
+    assert 'function setCompareCopyStatus(message, failed = false) {' in status_body
+    assert "const status = $('compare-copy-status');" in status_body
+    assert 'if (!status) return;' in status_body
+    assert 'status.textContent = message;' in status_body
+    assert "status.classList.toggle('error', failed);" in status_body
+    assert 'announce(message);' in status_body
+    assert 'if (compareCopyTimer) clearTimeout(compareCopyTimer);' in status_body
+    assert 'compareCopyTimer = setTimeout(() => {' in status_body
+    assert 'if (status.textContent !== message) return;' in status_body
+    assert "status.textContent = '';" in status_body
+    assert "status.classList.remove('error');" in status_body
+    assert '}, 3000);' in status_body
+
+    copy_start = app_js.index('async function copyCompareLocation(')
+    copy_end = app_js.index('\n  function ', copy_start + 1)
+    copy_body = app_js[copy_start:copy_end]
+    assert 'async function copyCompareLocation(item, index) {' in copy_body
+    assert 'const location = compareLocationText(item);' in copy_body
+    assert "setCompareCopyStatus('当前结果没有可复制的定位。', true);" in copy_body
+    assert 'setCompareFocus(index);' in copy_body
+    assert 'if (!navigator?.clipboard?.writeText) {' in copy_body
+    assert "throw new Error('当前浏览器不支持剪贴板写入。');" in copy_body
+    assert 'await navigator.clipboard.writeText(location);' in copy_body
+    assert 'setCompareCopyStatus(`已复制 ${location}`);' in copy_body
+    assert 'setCompareCopyStatus(`复制失败：${readable(error)}`, true);' in copy_body
+    assert '} finally {' in copy_body
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('compareCopyTimer', 'compare-copy-status', 'state.comparison',
+                      'compareLocationText', 'setCompareCopyStatus', 'copyCompareLocation',
+                      'setCompareFocus', 'clipboard'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      return (async () => {
+        const elements = {};
+        const makeElement = (tag = '') => {
+          const el = {
+            tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+            hidden: false, disabled: false, checked: false, open: false, type: '',
+            dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+            get firstElementChild() { return this.children[0] || null; },
+            append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+            replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+            remove() { if (this._parent) this._parent.removeChild(this); },
+            removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+            addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+            setAttribute(name, value) { this.attrs[name] = String(value); },
+            getAttribute(name) { return this.attrs[name]; },
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            focus(options) { this.focused = true; this.focusOptions = options; },
+            click() { this.clicked = true; },
+            scrollIntoView() {}
+          };
+          const classes = new Set();
+          el.classList = {
+            add(name) { classes.add(name); el.className = [...classes].join(' '); },
+            remove(name) { classes.delete(name); el.className = [...classes].join(' '); },
+            toggle(name, force) {
+              if (force) classes.add(name); else classes.delete(name);
+              el.className = [...classes].join(' ');
+            },
+            contains(name) { return classes.has(name); }
+          };
+          return el;
+        };
+        globalThis.document = {
+          activeElement: null,
+          body: makeElement('body'),
+          getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+          createElement: (tag) => makeElement(tag),
+          querySelector: () => null,
+          querySelectorAll: () => []
+        };
+        const timers = [];
+        globalThis.setTimeout = (fn, ms) => { const t = {fn, ms, cancelled: false, fired: false}; timers.push(t); return t; };
+        globalThis.clearTimeout = (t) => { if (t && typeof t === 'object') t.cancelled = true; };
+        const announcements = [];
+        announce = (msg) => announcements.push(msg);
+        const status = document.getElementById('compare-copy-status');
+        const writes = [];
+        let writeMode = 'ok';
+        globalThis.navigator = {
+          clipboard: {
+            writeText: async (value) => {
+              writes.push(value);
+              if (writeMode === 'reject') throw new Error('剪贴板拒绝');
+            }
+          }
+        };
+        const focusCalls = [];
+        setCompareFocus = (index) => { focusCalls.push(index); };
+
+        const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]};
+        state.ready = true;
+        state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+        state.issueGroupMode = 'flat';
+        const comparisonSnapshot = {audit_a: 'x', items: [{path: 'src/a.py', line: '11'}]};
+        state.comparison = comparisonSnapshot;
+        state.selectedIssue = '';
+        renderIssues = () => {
+          const select = {dataset: {focusKey: 'select:' + issue.id}};
+          document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+        };
+        setIssueCopyStatus = () => {};
+        resetJumpSkipCount = () => {};
+        renderJumpNextUnreviewedButton = () => {};
+
+        const beforeJump = {comparisonSame: state.comparison === comparisonSnapshot,
+          statusText: status.textContent, statusError: status.classList.contains('error'),
+          timer: compareCopyTimer, timers: timers.length, announcements: announcements.length};
+        const jump = jumpToNextUnreviewed();
+        const afterJump = {comparisonSame: state.comparison === comparisonSnapshot,
+          statusText: status.textContent, statusError: status.classList.contains('error'),
+          timer: compareCopyTimer, timers: timers.length, announcements: announcements.length};
+
+        const locationForms = {
+          both: compareLocationText({path: ' src/a.py ', line: ' 11 '}),
+          pathOnly: compareLocationText({path: 'src/a.py', line: ''}),
+          noPath: compareLocationText({path: '', line: '11'})
+        };
+
+        await copyCompareLocation({path: 'src/a.py', line: '11'}, 0);
+        const success = {text: status.textContent, error: status.classList.contains('error'),
+          announcements: announcements.slice(), writes: writes.slice(),
+          focusCalls: focusCalls.slice(), timerMs: timers.map((t) => t.ms),
+          timerActive: !timers[timers.length - 1].cancelled};
+        timers[timers.length - 1].fn();
+        const afterSuccessTimer = {text: status.textContent, error: status.classList.contains('error')};
+
+        const announcementsBeforeNoLocation = announcements.length;
+        await copyCompareLocation({path: ''}, 1);
+        const noLocation = {text: status.textContent, error: status.classList.contains('error'),
+          announcements: announcements.slice(announcementsBeforeNoLocation),
+          writesDelta: writes.length - success.writes.length,
+          focusCalls: focusCalls.slice(), timerMs: timers.map((t) => t.ms)};
+        timers[timers.length - 1].fn();
+        const afterNoLocationTimer = {text: status.textContent, error: status.classList.contains('error')};
+
+        const announcementsBeforeReject = announcements.length;
+        writeMode = 'reject';
+        await copyCompareLocation({path: 'src/b.py', line: '22'}, 2);
+        const rejected = {text: status.textContent, error: status.classList.contains('error'),
+          announcements: announcements.slice(announcementsBeforeReject),
+          writes: writes.slice(), focusCalls: focusCalls.slice(),
+          timerMs: timers.map((t) => t.ms)};
+        timers[timers.length - 1].fn();
+        const afterRejectedTimer = {text: status.textContent, error: status.classList.contains('error')};
+        writeMode = 'ok';
+
+        await copyCompareLocation({path: 'src/c.py', line: '33'}, 4);
+        const staleTimer = timers[timers.length - 1];
+        await copyCompareLocation({path: 'src/d.py', line: '44'}, 5);
+        const freshTimer = timers[timers.length - 1];
+        const freshMessage = status.textContent;
+        status.classList.add('error');
+        staleTimer.fn();
+        const staleGuard = {staleCancelled: staleTimer.cancelled, text: status.textContent,
+          error: status.classList.contains('error'), freshFired: freshTimer.fired};
+        freshTimer.fn();
+        const afterFresh = {text: status.textContent, error: status.classList.contains('error')};
+
+        return {beforeJump, jump, afterJump, locationForms, success, afterSuccessTimer,
+          noLocation, afterNoLocationTimer, rejected, afterRejectedTimer, staleGuard, afterFresh};
+      })();
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'comparisonSame': True, 'statusText': '', 'statusError': False,
+                                    'timer': None, 'timers': 0, 'announcements': 0}
+    assert result['jump'] is True
+    assert result['afterJump'] == {'comparisonSame': True, 'statusText': '', 'statusError': False,
+                                   'timer': None, 'timers': 0, 'announcements': 0}
+    assert result['locationForms'] == {'both': 'src/a.py:11', 'pathOnly': 'src/a.py', 'noPath': ''}
+    assert result['success'] == {
+        'text': '已复制 src/a.py:11', 'error': False,
+        'announcements': ['已复制 src/a.py:11'],
+        'writes': ['src/a.py:11'], 'focusCalls': [0],
+        'timerMs': [3000], 'timerActive': True
+    }
+    assert result['afterSuccessTimer'] == {'text': '', 'error': False}
+    assert result['noLocation'] == {
+        'text': '当前结果没有可复制的定位。', 'error': True,
+        'announcements': ['当前结果没有可复制的定位。'],
+        'writesDelta': 0, 'focusCalls': [0, 1], 'timerMs': [3000, 3000]
+    }
+    assert result['afterNoLocationTimer'] == {'text': '', 'error': False}
+    assert result['rejected'] == {
+        'text': '复制失败：剪贴板拒绝', 'error': True,
+        'announcements': ['复制失败：剪贴板拒绝'],
+        'writes': ['src/a.py:11', 'src/b.py:22'],
+        'focusCalls': [0, 1, 2], 'timerMs': [3000, 3000, 3000]
+    }
+    assert result['afterRejectedTimer'] == {'text': '', 'error': False}
+    assert result['staleGuard'] == {'staleCancelled': True, 'text': '已复制 src/d.py:44',
+                                    'error': True, 'freshFired': False}
+    assert result['afterFresh'] == {'text': '', 'error': False}
+
+
 def test_ui_jump_queue_list_csv_isolation():
     app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
 
