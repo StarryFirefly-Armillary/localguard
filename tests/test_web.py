@@ -35596,3 +35596,217 @@ def test_ui_jump_compare_helpers_isolation():
         'noPath': ' ·  ·  · 无定位 ·  · 待复核',
         'statusFallback': 'ISSUE-3 · lg.rule.c · bandit · src/c.py:? · low · 误报'
     }
+
+
+def test_ui_jump_compare_filter_pipeline_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    blocks = {}
+    for name in ('compareSeverityMatches', 'compareReviewStatusMatches', 'compareScannerMatches',
+                 'compareRuleMatches', 'filteredCompareItems', 'visibleCompareItems',
+                 'compareRuleOptions', 'compareItemPath', 'compareItemRule'):
+        start = app_js.index(f'function {name}(')
+        end = app_js.index('\n  function ', start + 1)
+        blocks[name] = app_js[start:end]
+
+    assert 'return !severity || severity === \'all\'\n      || text(item?.severity).toLowerCase() === severity;' in blocks['compareSeverityMatches']
+    assert "if (!reviewStatus || reviewStatus === 'all') return true;" in blocks['compareReviewStatusMatches']
+    assert 'return text(item?.review_status).toLowerCase() === reviewStatus;' in blocks['compareReviewStatusMatches']
+    assert "return !scanner || scanner === 'all'\n      || text(item?.scanner).toLowerCase() === scanner;" in blocks['compareScannerMatches']
+    assert "return !rule || rule === 'all' || text(item?.rule_id) === rule;" in blocks['compareRuleMatches']
+    assert 'const needle = text(query).trim().toLowerCase();' in blocks['filteredCompareItems']
+    for statement in (
+        'if (!compareSeverityMatches(item, severity)) return false;',
+        'if (!compareReviewStatusMatches(item, reviewStatus)) return false;',
+        'if (!compareScannerMatches(item, scanner)) return false;',
+        'if (!compareRuleMatches(item, rule)) return false;',
+        "if (group === 'unchanged' && changedOnly && !compareReviewChanged(item)) return false;",
+        "return ['issue_id', 'rule_id', 'scanner', 'path']",
+        '.some((field) => text(item?.[field]).toLowerCase().includes(needle));',
+    ):
+        assert statement in blocks['filteredCompareItems']
+    assert 'return filteredCompareItems(state.comparison, state.compareGroup,' in blocks['visibleCompareItems']
+    assert 'state.compareFilter, state.compareStatusChangedOnly,' in blocks['visibleCompareItems']
+    assert 'state.compareSeverity, state.compareReviewStatus,' in blocks['visibleCompareItems']
+    assert 'state.compareScanner, state.compareRule);' in blocks['visibleCompareItems']
+    assert '.map((item) => text(item?.rule_id).trim())' in blocks['compareRuleOptions']
+    assert '.filter(Boolean);' in blocks['compareRuleOptions']
+    assert 'return Array.from(new Set(rules)).sort((left, right) => left.localeCompare(right));' in blocks['compareRuleOptions']
+    assert "return text(item?.path).trim() || '无定位';" in blocks['compareItemPath']
+    assert "return text(item?.rule_id).trim() || '无规则';" in blocks['compareItemRule']
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in (*blocks.keys(), 'state.comparison', 'state.compareGroup',
+                      'state.compareFilter', 'state.compareStatusChangedOnly',
+                      'state.compareSeverity', 'state.compareReviewStatus',
+                      'state.compareScanner', 'state.compareRule'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        remove() { if (this._parent) this._parent.removeChild(this); },
+        removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; },
+        click() { this.clicked = true; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const i1 = {issue_id: 'I1', rule_id: 'lg.rule.a', scanner: 'Semgrep', path: 'src/a.py',
+        severity: 'HIGH', review_status: 'confirmed', current_review_status: 'confirmed',
+        base_review_status: 'unreviewed'};
+      const i2 = {issue_id: 'I2', rule_id: 'lg.rule.b', scanner: 'gitleaks', path: 'src/b.py',
+        severity: 'medium', review_status: 'confirmed', current_review_status: 'confirmed',
+        base_review_status: 'unreviewed'};
+      const i3 = {issue_id: 'I3', rule_id: 'lg.rule.c', scanner: 'gitleaks', path: 'src/c.py',
+        severity: 'low', review_status: 'unreviewed', current_review_status: 'unreviewed',
+        base_review_status: 'unreviewed'};
+      const i4 = {issue_id: 'I4', rule_id: 'lg.rule.a', scanner: 'Semgrep', path: 'src/d.py',
+        severity: 'high', review_status: 'confirmed', current_review_status: 'confirmed',
+        base_review_status: 'confirmed'};
+      const comparison = {
+        base_audit_id: 'audit-base', current_audit_id: 'audit-current',
+        added: {count: 1, issues: [i1]},
+        unchanged: {count: 3, issues: [i2, i3, i4]}
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.issueGroupMode = 'flat';
+      state.severity = 'all';
+      state.selectedIssue = '';
+      state.comparison = comparison;
+      state.compareGroup = 'unchanged';
+      state.compareFilter = 'src/';
+      state.compareStatusChangedOnly = true;
+      state.compareSeverity = 'all';
+      state.compareReviewStatus = 'all';
+      state.compareScanner = 'all';
+      state.compareRule = 'all';
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const filterState = () => ({
+        comparisonSame: state.comparison === comparison,
+        compareGroup: state.compareGroup, compareFilter: state.compareFilter,
+        compareStatusChangedOnly: state.compareStatusChangedOnly,
+        compareSeverity: state.compareSeverity, compareReviewStatus: state.compareReviewStatus,
+        compareScanner: state.compareScanner, compareRule: state.compareRule
+      });
+      const beforeJump = {filters: filterState(),
+        visible: visibleCompareItems().map((item) => item.issue_id),
+        selectedIssue: state.selectedIssue};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {filters: filterState(),
+        visible: visibleCompareItems().map((item) => item.issue_id),
+        selectedIssue: state.selectedIssue};
+
+      const matchers = {
+        severityEmpty: compareSeverityMatches(i1, ''),
+        severityAll: compareSeverityMatches(i1, 'all'),
+        severityItemLower: compareSeverityMatches(i1, 'high'),
+        severityFilterCase: compareSeverityMatches(i4, 'HIGH'),
+        scannerEmpty: compareScannerMatches(i1, ''),
+        scannerAll: compareScannerMatches(i1, 'all'),
+        scannerItemLower: compareScannerMatches(i1, 'semgrep'),
+        scannerFilterCase: compareScannerMatches(i4, 'Semgrep'),
+        reviewEmpty: compareReviewStatusMatches(i1, ''),
+        reviewAll: compareReviewStatusMatches(i1, 'all'),
+        reviewItemLower: compareReviewStatusMatches(i2, 'confirmed'),
+        reviewFilterCase: compareReviewStatusMatches(i2, 'CONFIRMED'),
+        reviewStatusField: compareReviewStatusMatches(
+          {review_status: 'unreviewed', current_review_status: 'confirmed'}, 'confirmed'),
+        ruleEmpty: compareRuleMatches(i1, ''),
+        ruleAll: compareRuleMatches(i1, 'all'),
+        ruleExact: compareRuleMatches(i1, 'lg.rule.a'),
+        ruleFilterCase: compareRuleMatches(i1, 'LG.RULE.A'),
+        ruleNoTrim: compareRuleMatches({rule_id: ' lg.rule.a '}, 'lg.rule.a')
+      };
+      const ids = (items) => items.map((item) => item.issue_id);
+      const filters = {
+        addedChangedOnly: ids(filteredCompareItems(comparison, 'added', '', true)),
+        unchangedChangedOnly: ids(filteredCompareItems(comparison, 'unchanged', '', true)),
+        unchangedAll: ids(filteredCompareItems(comparison, 'unchanged', '', false)),
+        combinedNoMatch: ids(filteredCompareItems(comparison, 'unchanged', '', true,
+          'high', 'confirmed', 'Semgrep', 'lg.rule.a')),
+        combinedMatch: ids(filteredCompareItems(comparison, 'unchanged', '', false,
+          'high', 'confirmed', 'semgrep', 'lg.rule.a')),
+        combinedFilterCase: ids(filteredCompareItems(comparison, 'unchanged', '', false,
+          'high', 'confirmed', 'Semgrep', 'lg.rule.a'))
+      };
+      const needles = {
+        issueId: ids(filteredCompareItems(comparison, 'unchanged', 'i2')),
+        ruleId: ids(filteredCompareItems(comparison, 'unchanged', 'LG.RULE.B')),
+        scanner: ids(filteredCompareItems(comparison, 'unchanged', 'semgrep')),
+        path: ids(filteredCompareItems(comparison, 'unchanged', '  SRC/C.PY  ')),
+        severityNotSearched: ids(filteredCompareItems(comparison, 'unchanged', 'high'))
+      };
+      const ruleOptions = compareRuleOptions({
+        added: {issues: [{rule_id: 'lg.rule.a'}]},
+        unchanged: {issues: [
+          {rule_id: 'lg.rule.a'}, {rule_id: '   '}, {rule_id: ' lg.rule.b '},
+          {rule_id: 'lg.rule.b'}, {rule_id: '  lg.rule.c '}, {rule_id: ''}
+        ]}
+      }, 'unchanged');
+      const fallbacks = {
+        pathTrim: compareItemPath({path: '  src/a.py  '}),
+        pathEmpty: compareItemPath({path: '   '}),
+        ruleTrim: compareItemRule({rule_id: '  lg.rule.a  '}),
+        ruleEmpty: compareItemRule({rule_id: '   '})
+      };
+      return {beforeJump, jump, afterJump, matchers, filters, needles, ruleOptions, fallbacks};
+    ''', real_timers=True)
+    expected_filters = {'comparisonSame': True, 'compareGroup': 'unchanged',
+                        'compareFilter': 'src/', 'compareStatusChangedOnly': True,
+                        'compareSeverity': 'all', 'compareReviewStatus': 'all',
+                        'compareScanner': 'all', 'compareRule': 'all'}
+    assert result['beforeJump'] == {'filters': expected_filters, 'visible': ['I2'], 'selectedIssue': ''}
+    assert result['jump'] is True
+    assert result['afterJump'] == {'filters': expected_filters, 'visible': ['I2'],
+                                   'selectedIssue': 'a' * 32}
+    assert result['matchers'] == {
+        'severityEmpty': True, 'severityAll': True, 'severityItemLower': True, 'severityFilterCase': False,
+        'scannerEmpty': True, 'scannerAll': True, 'scannerItemLower': True, 'scannerFilterCase': False,
+        'reviewEmpty': True, 'reviewAll': True, 'reviewItemLower': True, 'reviewFilterCase': False,
+        'reviewStatusField': False,
+        'ruleEmpty': True, 'ruleAll': True, 'ruleExact': True, 'ruleFilterCase': False, 'ruleNoTrim': False
+    }
+    assert result['filters'] == {
+        'addedChangedOnly': ['I1'], 'unchangedChangedOnly': ['I2'],
+        'unchangedAll': ['I2', 'I3', 'I4'], 'combinedNoMatch': [],
+        'combinedMatch': ['I4'], 'combinedFilterCase': []
+    }
+    assert result['needles'] == {
+        'issueId': ['I2'], 'ruleId': ['I2'], 'scanner': ['I4'],
+        'path': ['I3'], 'severityNotSearched': []
+    }
+    assert result['ruleOptions'] == ['lg.rule.a', 'lg.rule.b', 'lg.rule.c']
+    assert result['fallbacks'] == {'pathTrim': 'src/a.py', 'pathEmpty': '无定位',
+                                   'ruleTrim': 'lg.rule.a', 'ruleEmpty': '无规则'}
