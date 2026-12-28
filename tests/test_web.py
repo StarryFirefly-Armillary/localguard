@@ -35157,3 +35157,269 @@ def test_ui_jump_clear_issue_filters_isolation():
         'rendersDelta': 1, 'savesDelta': 1, 'announcements': ['筛选条件已清除。']
     }
     assert result['selectBranch'] == 'all'
+
+
+def test_ui_jump_run_audit_comparison_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    run_start = app_js.index('async function runAuditComparison()')
+    run_end = app_js.index('\n  async function ', run_start + 1)
+    run_body = app_js[run_start:run_end]
+    assert 'if (!state.ready || state.comparing) return;' in run_body
+    assert "const base = text($('compare-base')?.value);" in run_body
+    assert "const current = text($('compare-current')?.value);" in run_body
+    assert "alertIn('compare-alert', '请选择基准审计和当前审计。'); return;" in run_body
+    assert "alertIn('compare-alert', '基准审计与当前审计不能相同。'); return;" in run_body
+    assert 'state.comparing = true;' in run_body
+    assert "$('compare-run').disabled = true;" in run_body
+    assert 'updateCompareFilterExport();' in run_body
+    assert "alertIn('compare-alert', '');" in run_body
+    assert 'const result = await request(`/api/audits/compare?base=${encodeURIComponent(base)}&current=${encodeURIComponent(current)}`);' in run_body
+    assert 'state.comparison = result;' in run_body
+    assert 'state.compareCollapsedGroups.clear();' in run_body
+    assert 'state.issueCollapsedGroups.clear();' in run_body
+    assert "state.compareGroup = 'added';" in run_body
+    assert 'resetCompareFilters(false);' in run_body
+    assert 'renderComparison({ focusFirst: true });' in run_body
+    assert 'announce(`审计对比完成：${compareSummaryText(result)}。`);' in run_body
+    assert "alertIn('compare-alert', readable(error));" in run_body
+    assert 'state.comparing = false;' in run_body
+    assert "$('compare-run').disabled = state.compareAudits.length < 2;" in run_body
+
+    sel_start = app_js.index('function compareSelectionMatches()')
+    sel_end = app_js.index('\n  function ', sel_start + 1)
+    sel_body = app_js[sel_start:sel_end]
+    assert "const base = text($('compare-base')?.value);" in sel_body
+    assert "const current = text($('compare-current')?.value);" in sel_body
+    assert 'return Boolean(state.comparison && base && current' in sel_body
+    assert '&& base === text(state.comparison.base_audit_id)' in sel_body
+    assert '&& current === text(state.comparison.current_audit_id));' in sel_body
+
+    upd_start = app_js.index('function updateCompareFilterExport()')
+    upd_end = app_js.index('\n  function ', upd_start + 1)
+    upd_body = app_js[upd_start:upd_end]
+    assert "$('compare-filter-export');" in upd_body
+    assert 'button.disabled = !state.comparison || !state.ready || state.comparing' in upd_body
+    assert '|| state.exportingCompareCsv || state.exportingFilteredCompareCsv' in upd_body
+    assert '|| !compareSelectionMatches() || visibleCompareItems().length === 0;' in upd_body
+
+    assert "$('compare-run').disabled = rows.length < 2 || !state.ready;" in app_js
+    assert "$('compare-run').addEventListener('click', runAuditComparison);" in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('runAuditComparison', 'compareSelectionMatches', 'updateCompareFilterExport',
+                      'state.comparing', 'compare-run', 'compare-alert', 'compare-filter-export',
+                      'compareAudits', 'comparing'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      return (async () => {
+        const elements = {};
+        const makeElement = (tag = '') => ({
+          tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+          hidden: false, disabled: false, checked: false, open: false, type: '',
+          dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+          get firstElementChild() { return this.children[0] || null; },
+          append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+          replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+          remove() { if (this._parent) this._parent.removeChild(this); },
+          removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+          addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+          setAttribute(name, value) { this.attrs[name] = String(value); },
+          getAttribute(name) { return this.attrs[name]; },
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          focus(options) { this.focused = true; },
+          click() { this.clicked = true; },
+          scrollIntoView() {}
+        });
+        globalThis.document = {
+          activeElement: null,
+          body: makeElement('body'),
+          getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+          createElement: (tag) => makeElement(tag),
+          querySelector: () => null,
+          querySelectorAll: () => []
+        };
+        const requests = [];
+        const alerts = [];
+        const announcements = [];
+        let requestMode = 'ok';
+        let visibleCompare = [];
+        let resetFiltersCalls = 0;
+        let renderComparisonCalls = 0;
+        request = async (path) => {
+          requests.push(path);
+          if (requestMode === 'reject') throw new Error('对比服务不可用');
+          return compareResult;
+        };
+        alertIn = (id, message) => { alerts.push({id, message}); };
+        announce = (msg) => announcements.push(msg);
+        visibleCompareItems = () => visibleCompare;
+        resetCompareFilters = (render = true, focusFirst = false) => { resetFiltersCalls += 1; };
+        renderComparison = (options) => { renderComparisonCalls += 1; };
+        renderIssues = () => {
+          const select = {dataset: {focusKey: 'select:' + issue.id}};
+          document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+        };
+        setIssueCopyStatus = () => {};
+        resetJumpSkipCount = () => {};
+        renderJumpNextUnreviewedButton = () => {};
+
+        const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+          category: 'other', rule_id: 'lg.rule.a', evidence: [],
+          locations: [{path: 'src/a.py', line: '11'}]};
+        const compareResult = {base_audit_id: 'audit-base', current_audit_id: 'audit-current',
+          added: {count: 1, issues: [{id: 'i1', path: 'src/a.py', line: '11'}]},
+          removed: {count: 2, issues: []}, unchanged: {count: 3, issues: []}};
+        state.ready = true;
+        state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+        state.issueGroupMode = 'flat';
+        state.severity = 'all';
+        state.compareAudits = [{audit_id: 'audit-base'}, {audit_id: 'audit-current'}];
+        state.comparing = false;
+        state.comparison = null;
+        state.compareGroup = 'added';
+        state.compareCollapsedGroups = new Set(['old-compare']);
+        state.issueCollapsedGroups = new Set(['old-issue']);
+        state.exportingCompareCsv = false;
+        state.exportingFilteredCompareCsv = false;
+        state.selectedIssue = '';
+        document.getElementById('compare-base').value = 'audit-base';
+        document.getElementById('compare-current').value = 'audit-current';
+        document.getElementById('compare-run').disabled = false;
+
+        const runButton = document.getElementById('compare-run');
+        const exportButton = document.getElementById('compare-filter-export');
+        const beforeJump = {comparing: state.comparing, runDisabled: runButton.disabled,
+          comparison: state.comparison, requests: requests.length, alerts: alerts.length,
+          announcements: announcements.length, selectedIssue: state.selectedIssue};
+        const jump = jumpToNextUnreviewed();
+        const afterJump = {comparing: state.comparing, runDisabled: runButton.disabled,
+          comparisonSame: state.comparison === beforeJump.comparison,
+          requests: requests.length, alerts: alerts.length,
+          announcements: announcements.length, selectedIssue: state.selectedIssue};
+
+        visibleCompare = [{id: 'i1'}];
+        await runAuditComparison();
+        const success = {requests: requests.slice(), comparing: state.comparing,
+          runDisabled: runButton.disabled, comparisonSame: state.comparison === compareResult,
+          compareGroup: state.compareGroup,
+          collapsedCleared: state.compareCollapsedGroups.size === 0 && state.issueCollapsedGroups.size === 0,
+          announcements: announcements.slice(), alerts: alerts.slice(),
+          exportDisabled: exportButton.disabled, resetFiltersCalls: resetFiltersCalls,
+          renderComparisonCalls: renderComparisonCalls};
+
+        const matches = {
+          noComparison: (state.comparison = null, compareSelectionMatches()),
+          mismatch: (state.comparison = compareResult,
+            document.getElementById('compare-current').value = 'audit-other',
+            compareSelectionMatches()),
+          matched: (document.getElementById('compare-current').value = 'audit-current',
+            compareSelectionMatches())
+        };
+        const readExportDisabled = (setup) => {
+          setup();
+          updateCompareFilterExport();
+          return exportButton.disabled;
+        };
+        const exportDisabled = {
+          noComparison: readExportDisabled(() => { state.comparison = null; }),
+          notReady: readExportDisabled(() => { state.comparison = compareResult; state.ready = false; }),
+          comparing: readExportDisabled(() => { state.ready = true; state.comparing = true; }),
+          exportingCompareCsv: readExportDisabled(() => {
+            state.comparing = false; state.exportingCompareCsv = true;
+          }),
+          exportingFilteredCompareCsv: readExportDisabled(() => {
+            state.exportingCompareCsv = false; state.exportingFilteredCompareCsv = true;
+          }),
+          selectionMismatch: readExportDisabled(() => {
+            state.exportingFilteredCompareCsv = false;
+            document.getElementById('compare-current').value = 'audit-other';
+          }),
+          noVisible: readExportDisabled(() => {
+            document.getElementById('compare-current').value = 'audit-current';
+            visibleCompare = [];
+          }),
+          valid: readExportDisabled(() => { visibleCompare = [{id: 'i1'}]; })
+        };
+
+        const requestsBeforeGuard = requests.length;
+        state.comparing = true;
+        await runAuditComparison();
+        const guard = requests.length - requestsBeforeGuard;
+        state.comparing = false;
+
+        const alertsBeforeInputs = alerts.length;
+        const requestsBeforeInputs = requests.length;
+        document.getElementById('compare-base').value = '';
+        document.getElementById('compare-current').value = 'audit-current';
+        await runAuditComparison();
+        document.getElementById('compare-base').value = 'audit-base';
+        document.getElementById('compare-current').value = 'audit-base';
+        await runAuditComparison();
+        const inputGuards = {alerts: alerts.slice(alertsBeforeInputs),
+          requestsDelta: requests.length - requestsBeforeInputs};
+
+        document.getElementById('compare-current').value = 'audit-current';
+        runButton.addEventListener('click', runAuditComparison);
+        const requestsBeforeClick = requests.length;
+        await runButton.listeners.click[0]();
+        const clickRun = {requests: requests.slice(requestsBeforeClick),
+          comparing: state.comparing, runDisabled: runButton.disabled};
+
+        state.compareAudits = [{audit_id: 'audit-base'}];
+        await runAuditComparison();
+        const oneAudit = {comparing: state.comparing, runDisabled: runButton.disabled};
+        state.compareAudits = [{audit_id: 'audit-base'}, {audit_id: 'audit-current'}];
+
+        requestMode = 'reject';
+        const alertsBeforeError = alerts.length;
+        await runAuditComparison();
+        const errorBranch = {alerts: alerts.slice(alertsBeforeError),
+          comparing: state.comparing, runDisabled: runButton.disabled};
+
+        return {beforeJump, jump, afterJump, success, matches, exportDisabled,
+          guard, inputGuards, clickRun, oneAudit, errorBranch};
+      })();
+    ''', real_timers=True)
+    assert result['beforeJump'] == {'comparing': False, 'runDisabled': False, 'comparison': None,
+                                    'requests': 0, 'alerts': 0, 'announcements': 0, 'selectedIssue': ''}
+    assert result['jump'] is True
+    assert result['afterJump'] == {'comparing': False, 'runDisabled': False, 'comparisonSame': True,
+                                   'requests': 0, 'alerts': 0, 'announcements': 0,
+                                   'selectedIssue': 'a' * 32}
+    assert result['success'] == {
+        'requests': ['/api/audits/compare?base=audit-base&current=audit-current'],
+        'comparing': False, 'runDisabled': False, 'comparisonSame': True,
+        'compareGroup': 'added', 'collapsedCleared': True,
+        'announcements': ['审计对比完成：新增 1 · 已解决 2 · 持续 3。'],
+        'alerts': [{'id': 'compare-alert', 'message': ''}],
+        'exportDisabled': False, 'resetFiltersCalls': 1, 'renderComparisonCalls': 1
+    }
+    assert result['matches'] == {'noComparison': False, 'mismatch': False, 'matched': True}
+    assert result['exportDisabled'] == {
+        'noComparison': True, 'notReady': True, 'comparing': True,
+        'exportingCompareCsv': True, 'exportingFilteredCompareCsv': True,
+        'selectionMismatch': True, 'noVisible': True, 'valid': False
+    }
+    assert result['guard'] == 0
+    assert result['inputGuards'] == {
+        'alerts': [
+            {'id': 'compare-alert', 'message': '请选择基准审计和当前审计。'},
+            {'id': 'compare-alert', 'message': '基准审计与当前审计不能相同。'}
+        ],
+        'requestsDelta': 0
+    }
+    assert result['clickRun'] == {
+        'requests': ['/api/audits/compare?base=audit-base&current=audit-current'],
+        'comparing': False, 'runDisabled': False
+    }
+    assert result['oneAudit'] == {'comparing': False, 'runDisabled': True}
+    assert result['errorBranch'] == {
+        'alerts': [{'id': 'compare-alert', 'message': ''},
+                   {'id': 'compare-alert', 'message': '对比服务不可用'}],
+        'comparing': False, 'runDisabled': False
+    }
