@@ -35423,3 +35423,176 @@ def test_ui_jump_run_audit_comparison_isolation():
                    {'id': 'compare-alert', 'message': '对比服务不可用'}],
         'comparing': False, 'runDisabled': False
     }
+
+
+def test_ui_jump_compare_helpers_isolation():
+    app_js = (Path(__file__).resolve().parents[1] / 'localguard' / 'static' / 'app.js').read_text(encoding='utf-8')
+
+    label_start = app_js.index('function reviewStatusLabel(')
+    label_end = app_js.index('\n  function ', label_start + 1)
+    assert "const labels = {unreviewed: '待复核', confirmed: '已确认', false_positive: '误报'};" in app_js[label_start:label_end]
+    assert 'return labels[value] || fallback;' in app_js[label_start:label_end]
+
+    line_start = app_js.index('function compareFindingLine(')
+    line_end = app_js.index('\n  function ', line_start + 1)
+    line_body = app_js[line_start:line_end]
+    assert "const location = item?.path ? `${text(item.path)}:${text(item.line, '?')}` : '无定位';" in line_body
+    assert 'const current = item?.current_review_status || item?.review_status;' in line_body
+    assert 'const base = item?.base_review_status;' in line_body
+    assert 'const status = base && base !== current' in line_body
+    assert '`${reviewStatusLabel(base)} → ${reviewStatusLabel(current)}`' in line_body
+    assert ': reviewStatusLabel(current);' in line_body
+    assert "text(item?.issue_id, '未知 ID'), text(item?.rule_id, '无规则')," in line_body
+    assert "text(item?.scanner, '无扫描器'), location, text(item?.severity, '未知严重度')," in line_body
+    assert ".join(' · ');" in line_body
+
+    items_start = app_js.index('function compareItems(')
+    items_end = app_js.index('\n  function ', items_start + 1)
+    items_body = app_js[items_start:items_end]
+    assert 'const values = result?.[group]?.issues;' in items_body
+    assert 'return Array.isArray(values) ? values : [];' in items_body
+
+    changed_start = app_js.index('function compareReviewChanged(')
+    changed_end = app_js.index('\n  function ', changed_start + 1)
+    changed_body = app_js[changed_start:changed_end]
+    assert 'const base = item?.base_review_status;' in changed_body
+    assert 'const current = item?.current_review_status;' in changed_body
+    assert 'return Boolean(base && current && base !== current);' in changed_body
+
+    count_start = app_js.index('function compareReviewChangedCount(')
+    count_end = app_js.index('\n  function ', count_start + 1)
+    assert "return compareItems(result, 'unchanged').filter(compareReviewChanged).length;" in app_js[count_start:count_end]
+    assert 'reviewChanges.textContent = `复核变化 ${compareReviewChangedCount(result)}`;' in app_js
+
+    jump_start = app_js.index('function jumpToNextUnreviewed()')
+    jump_end = app_js.index('\n  function ', jump_start + 1)
+    jump_body = app_js[jump_start:jump_end]
+    for forbidden in ('compareItems', 'compareReviewChanged', 'compareReviewChangedCount',
+                      'compareFindingLine', 'compare-review-changes', 'state.comparison'):
+        assert forbidden not in jump_body
+
+    result = run_ui(r'''
+      const elements = {};
+      const makeElement = (tag = '') => ({
+        tagName: tag.toUpperCase(), tag, id: '', className: '', textContent: '', value: '', title: '',
+        hidden: false, disabled: false, checked: false, open: false, type: '',
+        dataset: {}, attrs: {}, children: [], listeners: {}, clicked: false,
+        get firstElementChild() { return this.children[0] || null; },
+        append(...children) { for (const c of children) { c._parent = this; this.children.push(c); } },
+        replaceChildren(...children) { for (const c of children) c._parent = this; this.children = children; },
+        remove() { if (this._parent) this._parent.removeChild(this); },
+        removeChild(child) { const i = this.children.indexOf(child); if (i >= 0) this.children.splice(i, 1); },
+        addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); },
+        setAttribute(name, value) { this.attrs[name] = String(value); },
+        getAttribute(name) { return this.attrs[name]; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        focus(options) { this.focused = true; },
+        click() { this.clicked = true; },
+        scrollIntoView() {}
+      });
+      globalThis.document = {
+        activeElement: null,
+        body: makeElement('body'),
+        getElementById: (id) => elements[id] ||= Object.assign(makeElement(id), { id }),
+        createElement: (tag) => makeElement(tag),
+        querySelector: () => null,
+        querySelectorAll: () => []
+      };
+      const issue = {id: 'a'.repeat(32), title: 'Finding a', severity: 'high', review_status: 'unreviewed',
+        category: 'other', rule_id: 'lg.rule.a', evidence: [],
+        locations: [{path: 'src/a.py', line: '11'}]};
+      const changedItem = {issue_id: 'ISSUE-1', rule_id: 'lg.rule.a', scanner: 'semgrep',
+        path: 'src/a.py', line: '11', severity: 'high',
+        base_review_status: 'unreviewed', current_review_status: 'confirmed'};
+      const unchangedItem = {issue_id: 'ISSUE-2', rule_id: 'lg.rule.b', scanner: 'gitleaks',
+        path: 'src/b.py', line: '22', severity: 'medium',
+        base_review_status: 'confirmed', current_review_status: 'confirmed'};
+      const comparison = {
+        base_audit_id: 'audit-base', current_audit_id: 'audit-current',
+        added: {count: 1, issues: [changedItem]},
+        unchanged: {count: 5, issues: [
+          {base_review_status: 'unreviewed', current_review_status: 'confirmed'},
+          {base_review_status: 'confirmed', current_review_status: 'false_positive'},
+          {base_review_status: 'unreviewed', current_review_status: 'unreviewed'},
+          {base_review_status: '', current_review_status: 'confirmed'},
+          {base_review_status: 'confirmed', current_review_status: ''}
+        ]}
+      };
+      state.ready = true;
+      state.audit = {audit_id: 'audit-1', root: 'C:/repo', status: 'completed', issues: [issue]};
+      state.issueGroupMode = 'flat';
+      state.severity = 'all';
+      state.selectedIssue = '';
+      state.comparison = comparison;
+      const reviewChanges = document.getElementById('compare-review-changes');
+      reviewChanges.textContent = `复核变化 ${compareReviewChangedCount(comparison)}`;
+      renderIssues = () => {
+        const select = {dataset: {focusKey: 'select:' + issue.id}};
+        document.getElementById('issues-list').querySelectorAll = (sel) => sel === '[data-focus-key]' ? [select] : [];
+      };
+      setIssueCopyStatus = () => {};
+      resetJumpSkipCount = () => {};
+      renderJumpNextUnreviewedButton = () => {};
+
+      const helpersSnapshot = () => ({
+        addedCount: compareItems(state.comparison, 'added').length,
+        unchangedCount: compareItems(state.comparison, 'unchanged').length,
+        changedCount: compareReviewChangedCount(state.comparison),
+        changedLine: compareFindingLine(compareItems(state.comparison, 'added')[0]),
+        unchangedLine: compareFindingLine(unchangedItem)
+      });
+      const beforeJump = {comparisonSame: state.comparison === comparison,
+        reviewChanges: reviewChanges.textContent, helpers: helpersSnapshot(),
+        selectedIssue: state.selectedIssue};
+      const jump = jumpToNextUnreviewed();
+      const afterJump = {comparisonSame: state.comparison === comparison,
+        reviewChanges: reviewChanges.textContent, helpers: helpersSnapshot(),
+        selectedIssue: state.selectedIssue};
+
+      const items = {
+        normal: compareItems(comparison, 'added'),
+        missingGroup: compareItems(comparison, 'removed'),
+        nonArray: compareItems({added: {issues: 'not-array'}}, 'added')
+      };
+      const reviewChanged = {
+        noBase: compareReviewChanged({base_review_status: '', current_review_status: 'confirmed'}),
+        noCurrent: compareReviewChanged({base_review_status: 'confirmed', current_review_status: ''}),
+        same: compareReviewChanged({base_review_status: 'unreviewed', current_review_status: 'unreviewed'}),
+        different: compareReviewChanged({base_review_status: 'unreviewed', current_review_status: 'confirmed'})
+      };
+      const changedCount = compareReviewChangedCount(comparison);
+      const lines = {
+        changed: compareFindingLine(changedItem),
+        unchanged: compareFindingLine(unchangedItem),
+        missingFields: compareFindingLine({}),
+        noPath: compareFindingLine({issue_id: '', rule_id: '', scanner: '', path: '', line: '', severity: ''}),
+        statusFallback: compareFindingLine({issue_id: 'ISSUE-3', rule_id: 'lg.rule.c',
+          scanner: 'bandit', path: 'src/c.py', line: undefined, severity: 'low', review_status: 'false_positive'})
+      };
+      return {beforeJump, jump, afterJump, items, reviewChanged, changedCount, lines};
+    ''', real_timers=True)
+    assert result['beforeJump'] == {
+        'comparisonSame': True, 'reviewChanges': '复核变化 2',
+        'helpers': {'addedCount': 1, 'unchangedCount': 5, 'changedCount': 2,
+                    'changedLine': 'ISSUE-1 · lg.rule.a · semgrep · src/a.py:11 · high · 待复核 → 已确认',
+                    'unchangedLine': 'ISSUE-2 · lg.rule.b · gitleaks · src/b.py:22 · medium · 已确认'},
+        'selectedIssue': ''
+    }
+    assert result['jump'] is True
+    assert result['afterJump'] == {**result['beforeJump'], 'selectedIssue': 'a' * 32}
+    assert result['items'] == {'normal': [
+        {'issue_id': 'ISSUE-1', 'rule_id': 'lg.rule.a', 'scanner': 'semgrep',
+         'path': 'src/a.py', 'line': '11', 'severity': 'high',
+         'base_review_status': 'unreviewed', 'current_review_status': 'confirmed'}
+    ], 'missingGroup': [], 'nonArray': []}
+    assert result['reviewChanged'] == {'noBase': False, 'noCurrent': False,
+                                       'same': False, 'different': True}
+    assert result['changedCount'] == 2
+    assert result['lines'] == {
+        'changed': 'ISSUE-1 · lg.rule.a · semgrep · src/a.py:11 · high · 待复核 → 已确认',
+        'unchanged': 'ISSUE-2 · lg.rule.b · gitleaks · src/b.py:22 · medium · 已确认',
+        'missingFields': '未知 ID · 无规则 · 无扫描器 · 无定位 · 未知严重度 · 待复核',
+        'noPath': ' ·  ·  · 无定位 ·  · 待复核',
+        'statusFallback': 'ISSUE-3 · lg.rule.c · bandit · src/c.py:? · low · 误报'
+    }
